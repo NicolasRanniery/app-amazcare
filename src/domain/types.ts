@@ -158,5 +158,13 @@ export interface ClinicalReportData {
     scheduledFor: string;
     drawer: DrawerId;
   }>;
+  doseRecords: Array<{
+    medicationName: string;
+    drawer: DrawerId;
+    scheduledFor: string;
+    status: DoseStatus;
+    takenAt?: string;
+    source: 'caixa' | 'app';
+  }>;
   stockAlerts: StockEstimate[];
 }

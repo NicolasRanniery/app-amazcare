@@ -21,10 +21,14 @@ export function buildClinicalReportData(
   );
 
   // Doses esquecidas no período
-  const missedEvents = events.filter((ev) => {
-    const d = ev.scheduledFor.slice(0, 10);
-    return ev.status === 'esquecida' && d >= startDate && d <= endDate;
-  });
+  const periodEvents = events
+    .filter((ev) => {
+      const d = ev.scheduledFor.slice(0, 10);
+      return d >= startDate && d <= endDate;
+    })
+    .sort((a, b) => b.scheduledFor.localeCompare(a.scheduledFor));
+
+  const missedEvents = periodEvents.filter((ev) => ev.status === 'esquecida');
 
   const missedDoses = missedEvents.map((ev) => {
     const med = medications.find((m) => m.id === ev.medicationId);
@@ -32,6 +36,18 @@ export function buildClinicalReportData(
       medicationName: med?.name ?? 'Medicamento não identificado',
       scheduledFor: ev.scheduledFor,
       drawer: med?.drawer ?? 1,
+    };
+  });
+
+  const doseRecords = periodEvents.map((ev) => {
+    const med = medications.find((m) => m.id === ev.medicationId);
+    return {
+      medicationName: med?.name ?? 'Medicamento não identificado',
+      drawer: med?.drawer ?? 1,
+      scheduledFor: ev.scheduledFor,
+      status: ev.status,
+      takenAt: ev.takenAt,
+      source: ev.source,
     };
   });
 
@@ -49,6 +65,7 @@ export function buildClinicalReportData(
     metrics,
     medications,
     missedDoses,
+    doseRecords,
     stockAlerts,
   };
 }
@@ -215,6 +232,46 @@ export function formatReportHtml(report: ClinicalReportData): string {
               `<li><strong>${s.medicationName}:</strong> ${s.displayMessage}</li>`
           )
           .join('')}</ul>`
+  }
+
+  <h2 style="margin-top: 30px;">4. Registro Detalhado de Doses no Período</h2>
+  ${
+    report.doseRecords.length === 0
+      ? '<p style="color: #4A6078;">Nenhum registro de dose no período selecionado.</p>'
+      : `
+      <table>
+        <thead>
+          <tr>
+            <th>Medicamento</th>
+            <th>Gaveta</th>
+            <th>Programado</th>
+            <th>Status</th>
+            <th>Registro</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${report.doseRecords
+            .map((r) => {
+              const datePart = r.scheduledFor.slice(0, 10).split('-').reverse().join('/');
+              const timePart = r.scheduledFor.slice(11, 16);
+              const isTaken = r.status === 'registrada';
+              const takenTime = r.takenAt ? `às ${r.takenAt.slice(11, 16)} (${r.source})` : '—';
+              return `
+                <tr>
+                  <td style="padding: 8px; border-bottom: 1px solid #eee;">${r.medicationName}</td>
+                  <td style="padding: 8px; border-bottom: 1px solid #eee;">Gaveta ${r.drawer}</td>
+                  <td style="padding: 8px; border-bottom: 1px solid #eee;">${datePart} ${timePart}</td>
+                  <td style="padding: 8px; border-bottom: 1px solid #eee; font-weight: bold; color: ${
+                    isTaken ? '#0B5A25' : '#A31610'
+                  };">${isTaken ? 'Tomada' : 'Esquecida'}</td>
+                  <td style="padding: 8px; border-bottom: 1px solid #eee;">${takenTime}</td>
+                </tr>
+              `;
+            })
+            .join('')}
+        </tbody>
+      </table>
+      `
   }
 
   <div class="footer">

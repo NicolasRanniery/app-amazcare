@@ -84,8 +84,8 @@ export default function HistoricoScreen() {
       setGeneratingPdf(true);
       setPdfSuccessMessage('');
       const reportData = buildClinicalReportData(
-        medications,
-        events,
+        filteredMeds,
+        filteredEvents,
         periodDays,
         now
       );
