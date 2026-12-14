@@ -1,9 +1,10 @@
 import {
   calculateDoseStatus,
   checkDuplicateDose,
-  parseScheduledDate,
+  classifyOutOfScheduleDrawerOpen,
+  isWithinAdvanceWindow,
 } from '../src/domain/status';
-import { DoseEvent } from '../src/domain/types';
+import { DoseEvent, Medication } from '../src/domain/types';
 
 describe('Domain: status.ts (Clock-derived pure status logic)', () => {
   const scheduledItem = {
@@ -95,5 +96,48 @@ describe('Domain: status.ts (Clock-derived pure status logic)', () => {
       events
     );
     expect(noDuplicate.isDuplicate).toBe(false);
+  });
+
+  it('classifies out-of-schedule drawer openings (early, duplicate, post-tolerance, harmless)', () => {
+    const med: Medication = {
+      id: 'med-1',
+      name: 'Losartana',
+      strength: '50 mg',
+      dose: { amount: 1, unit: 'comprimido' },
+      times: ['08:00', '20:00'],
+      startDate: '2026-11-01',
+      endDate: null,
+      drawer: 1,
+      advanceWindowMinutes: 15,
+      toleranceMinutes: 60,
+      stock: { estimated: 20, minAlert: 5, updatedAt: '2026-11-23T00:00:00Z' },
+    };
+
+    // 07:50 -> within 15 min before 08:00 -> ANTECIPADA
+    expect(isWithinAdvanceWindow('2026-11-23', '08:00', new Date(2026, 10, 23, 7, 50, 0), 15)).toBe(true);
+    const early = classifyOutOfScheduleDrawerOpen(med, [], new Date(2026, 10, 23, 7, 50, 0));
+    expect(early.kind).toBe('ANTECIPADA');
+
+    // 07:00 -> no dose taken, before advance window -> ABERTURA_FORA_DE_HORARIO
+    const harmless = classifyOutOfScheduleDrawerOpen(med, [], new Date(2026, 10, 23, 7, 0, 0));
+    expect(harmless.kind).toBe('ABERTURA_FORA_DE_HORARIO');
+
+    // 09:30 -> past tolerance (60 min after 08:00) with no recorded dose -> POS_TOLERANCIA
+    const late = classifyOutOfScheduleDrawerOpen(med, [], new Date(2026, 10, 23, 9, 30, 0));
+    expect(late.kind).toBe('POS_TOLERANCIA');
+
+    // 09:30 -> after 08:05 dose was already taken -> REPETICAO_INDEVIDA
+    const takenEvent: DoseEvent[] = [
+      {
+        id: 'ev-t',
+        medicationId: 'med-1',
+        scheduledFor: '2026-11-23T08:00:00',
+        status: 'registrada',
+        takenAt: new Date(2026, 10, 23, 8, 5, 0).toISOString(),
+        source: 'caixa',
+      },
+    ];
+    const dup = classifyOutOfScheduleDrawerOpen(med, takenEvent, new Date(2026, 10, 23, 9, 30, 0));
+    expect(dup.kind).toBe('REPETICAO_INDEVIDA');
   });
 });

@@ -11,19 +11,26 @@ import { HeaderWithSettings } from '../../src/components/HeaderWithSettings';
 import { AccessibleButton } from '../../src/components/AccessibleButton';
 import { ConfirmationModal } from '../../src/components/ConfirmationModal';
 import { useMedicationStore } from '../../src/store/useMedicationStore';
+import { useDeviceStore } from '../../src/store/useDeviceStore';
 import { useSettingsStore } from '../../src/store/useSettingsStore';
 import { useAppTheme } from '../../src/theme/useAppTheme';
-import { isTreatmentFinished } from '../../src/domain/schedule';
+import { isTreatmentFinished, getEffectiveTimes } from '../../src/domain/schedule';
 import { formatDateISO } from '../../src/domain/status';
 import { Medication } from '../../src/domain/types';
+
+const DAY_LABELS = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
 
 export default function RemediosScreen() {
   const router = useRouter();
   const medications = useMedicationStore((s) => s.medications);
+  const events = useMedicationStore((s) => s.events);
+  const togglePauseMedication = useMedicationStore((s) => s.togglePauseMedication);
   const archiveMedication = useMedicationStore((s) => s.archiveMedication);
   const deleteMedication = useMedicationStore((s) => s.deleteMedication);
+  const testDrawer = useDeviceStore((s) => s.testDrawer);
   const getNow = useSettingsStore((s) => s.getNow);
   const { colors, scaleFont, isHighContrast } = useAppTheme();
+  const [testedDrawerMsg, setTestedDrawerMsg] = React.useState('');
 
   const [confirmModal, setConfirmModal] = React.useState<{
     visible: boolean;
@@ -42,7 +49,7 @@ export default function RemediosScreen() {
 
   // Remédios cujo tratamento terminou mas ainda não foram arquivados
   const finishedMeds = activeMeds.filter((m) =>
-    isTreatmentFinished(m, todayStr)
+    isTreatmentFinished(m, todayStr, events)
   );
 
   const handleConfirmAction = async () => {
@@ -71,6 +78,23 @@ export default function RemediosScreen() {
           size="large"
           accessibilityLabel="Cadastrar um novo remédio na caixa"
         />
+
+        {testedDrawerMsg ? (
+          <View
+            style={[
+              styles.finishedAlertCard,
+              {
+                backgroundColor: colors.primaryBg,
+                borderColor: colors.primary,
+                borderWidth: colors.borderWidth,
+              },
+            ]}
+          >
+            <Text style={{ color: colors.primary, fontWeight: '700', fontSize: scaleFont(16) }}>
+              💡 {testedDrawerMsg}
+            </Text>
+          </View>
+        ) : null}
 
         {/* Alerta de tratamentos encerrados (Fim de rotina) */}
         {finishedMeds.map((med) => (
@@ -170,14 +194,28 @@ export default function RemediosScreen() {
               ]}
             >
               <View style={styles.cardHeader}>
-                <Text
-                  style={[
-                    styles.medName,
-                    { color: colors.textPrimary, fontSize: scaleFont(24) },
-                  ]}
-                >
-                  {med.name}
-                </Text>
+                <View style={{ flex: 1, paddingRight: 8 }}>
+                  <Text
+                    style={[
+                      styles.medName,
+                      { color: colors.textPrimary, fontSize: scaleFont(24) },
+                    ]}
+                  >
+                    {med.name}
+                  </Text>
+                  {med.paused && (
+                    <Text
+                      style={{
+                        color: colors.accentGold,
+                        fontWeight: '800',
+                        fontSize: scaleFont(15),
+                        marginTop: 2,
+                      }}
+                    >
+                      ⏸ Rotina Pausada (sem alarmes)
+                    </Text>
+                  )}
+                </View>
                 <View
                   style={[
                     styles.drawerBadge,
@@ -213,9 +251,21 @@ export default function RemediosScreen() {
                   { color: colors.textPrimary, fontSize: scaleFont(18) },
                 ]}
               >
-                Horários:{' '}
-                <Text style={{ fontWeight: '800' }}>{med.times.join(', ')}</Text>
+                {med.scheduleMode === 'interval' && med.intervalHours
+                  ? `A cada ${med.intervalHours}h (${getEffectiveTimes(med).join(', ')})`
+                  : `Horários: ${getEffectiveTimes(med).join(', ')}`}
               </Text>
+
+              {med.daysOfWeek && med.daysOfWeek.length > 0 && med.daysOfWeek.length < 7 && (
+                <Text
+                  style={[
+                    styles.datesText,
+                    { color: colors.textMuted, fontSize: scaleFont(16) },
+                  ]}
+                >
+                  Dias: {med.daysOfWeek.map((d) => DAY_LABELS[d]).join(', ')}
+                </Text>
+              )}
 
               {med.endDate && (
                 <Text
@@ -276,13 +326,67 @@ export default function RemediosScreen() {
                   <Text
                     style={[
                       styles.btnEditText,
-                      { color: colors.textPrimary, fontSize: scaleFont(16) },
+                      { color: colors.textPrimary, fontSize: scaleFont(15) },
                     ]}
                   >
                     ✎ Editar
                   </Text>
                 </TouchableOpacity>
 
+                <TouchableOpacity
+                  onPress={() => togglePauseMedication(med.id)}
+                  style={[
+                    styles.btnAction,
+                    {
+                      borderColor: colors.accentGold,
+                      borderWidth: colors.borderWidth,
+                      backgroundColor: med.paused
+                        ? colors.accentGoldBg
+                        : colors.bgCanvas,
+                    },
+                  ]}
+                  accessibilityRole="button"
+                >
+                  <Text
+                    style={[
+                      styles.btnEditText,
+                      { color: colors.accentGold, fontSize: scaleFont(15) },
+                    ]}
+                  >
+                    {med.paused ? '▶ Retomar' : '⏸ Pausar'}
+                  </Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  onPress={async () => {
+                    await testDrawer(med.drawer);
+                    setTestedDrawerMsg(
+                      `Teste enviado à Gaveta ${med.drawer} (${med.name}): LED aceso e bip curto!`
+                    );
+                    setTimeout(() => setTestedDrawerMsg(''), 3500);
+                  }}
+                  style={[
+                    styles.btnAction,
+                    {
+                      borderColor: colors.secondary,
+                      borderWidth: colors.borderWidth,
+                      backgroundColor: colors.secondaryBg,
+                    },
+                  ]}
+                  accessibilityRole="button"
+                >
+                  <Text
+                    style={[
+                      styles.btnEditText,
+                      { color: colors.secondary, fontSize: scaleFont(15) },
+                    ]}
+                  >
+                    💡 Testar
+                  </Text>
+                </TouchableOpacity>
+              </View>
+
+              <View style={[styles.cardActions, { marginTop: 8 }]}>
                 <TouchableOpacity
                   onPress={() =>
                     setConfirmModal({
@@ -305,7 +409,7 @@ export default function RemediosScreen() {
                   <Text
                     style={[
                       styles.btnArchiveText,
-                      { color: colors.textMuted, fontSize: scaleFont(16) },
+                      { color: colors.textMuted, fontSize: scaleFont(15) },
                     ]}
                   >
                     Arquivar
@@ -334,7 +438,7 @@ export default function RemediosScreen() {
                   <Text
                     style={[
                       styles.btnDeleteText,
-                      { color: colors.urgent, fontSize: scaleFont(16) },
+                      { color: colors.urgent, fontSize: scaleFont(15) },
                     ]}
                   >
                     Excluir

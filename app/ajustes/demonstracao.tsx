@@ -26,9 +26,12 @@ export default function ModoDemonstracaoScreen() {
   const startAlarm = useDeviceStore((s) => s.startAlarm);
   const stopAlarm = useDeviceStore((s) => s.stopAlarm);
   const toggleWifi = useDeviceStore((s) => s.toggleWifi);
+  const simulateSensorNoise = useDeviceStore((s) => s.simulateSensorNoise);
   const lastEvent = useDeviceStore((s) => s.lastEvent);
 
   const medications = useMedicationStore((s) => s.medications);
+  const setExactStock = useMedicationStore((s) => s.setExactStock);
+  const recordDoseTaken = useMedicationStore((s) => s.recordDoseTaken);
   const resetDemoData = useMedicationStore((s) => s.resetDemoData);
 
   const getNow = useSettingsStore((s) => s.getNow);
@@ -315,6 +318,40 @@ export default function ModoDemonstracaoScreen() {
               style={{ flex: 1 }}
             />
           </View>
+
+          <AccessibleButton
+            title="⚡ Simular Ruído no Sensor (< 200ms - Teste 8)"
+            onPress={async () => {
+              await simulateSensorNoise(1);
+              setMessage(
+                'Pulso rápido (< 200ms) na Gaveta 1 ignorado pelo debounce. Nenhum registro falso gerado!'
+              );
+            }}
+            variant="outline"
+          />
+
+          <AccessibleButton
+            title="⚠ Simular Repetição Indevida (Gaveta 1 - Teste 4)"
+            onPress={async () => {
+              await recordDoseTaken('med-1', `${todayStr}T08:00:00`, 'caixa');
+              await openDrawer(1);
+              setMessage(
+                'Gaveta 1 reaberta após tomada recente! LED piscando rápido e alerta de 3 bips disparado.'
+              );
+            }}
+            variant="danger"
+          />
+
+          <AccessibleButton
+            title="📦 Simular Estoque Zerado (Gaveta 2 - Teste 5)"
+            onPress={async () => {
+              await setExactStock('med-2', 0);
+              setMessage(
+                'Estoque do Medicamento B (Gaveta 2) zerado. O aviso aparecerá na tela, mantendo os alarmes de horário.'
+              );
+            }}
+            variant="outline"
+          />
         </View>
 
         {/* Reset Geral */}

@@ -19,18 +19,45 @@ import {
 } from '../../src/domain/report';
 import { pdfService } from '../../src/services/pdfService';
 import { formatDateISO } from '../../src/domain/status';
-import { DoseEvent, Medication } from '../../src/domain/types';
+import { DoseEvent, Medication, SystemEventType } from '../../src/domain/types';
+
+function getSystemEventBadge(type: SystemEventType) {
+  switch (type) {
+    case 'DOSE_TOMADA':
+    case 'CAIXA_ONLINE':
+      return { label: type, tone: 'ok' as const };
+    case 'REPETICAO_INDEVIDA':
+    case 'DOSE_ESQUECIDA':
+    case 'CAIXA_OFFLINE':
+      return { label: type, tone: 'urgent' as const };
+    case 'ESTOQUE_BAIXO':
+    case 'ABERTURA_FORA_DE_HORARIO':
+    case 'ROTINA_FINALIZADA':
+      return { label: type, tone: 'warn' as const };
+    default:
+      return { label: type, tone: 'info' as const };
+  }
+}
 
 export default function HistoricoScreen() {
   const medications = useMedicationStore((s) => s.medications);
   const events = useMedicationStore((s) => s.events);
+  const systemEvents = useMedicationStore((s) => s.systemEvents);
   const getNow = useSettingsStore((s) => s.getNow);
   const { colors, scaleFont, isHighContrast } = useAppTheme();
 
   const [selectedMedId, setSelectedMedId] = React.useState<string>('all');
   const [periodDays, setPeriodDays] = React.useState<number>(7);
+  const [historyView, setHistoryView] = React.useState<'doses' | 'eventos'>('doses');
   const [generatingPdf, setGeneratingPdf] = React.useState<boolean>(false);
   const [pdfSuccessMessage, setPdfSuccessMessage] = React.useState<string>('');
+
+  const filteredSystemEvents =
+    selectedMedId === 'all'
+      ? systemEvents
+      : systemEvents.filter(
+          (ev) => !ev.medicationId || ev.medicationId === selectedMedId
+        );
 
   const now = getNow();
 
@@ -349,7 +376,7 @@ export default function HistoricoScreen() {
           </View>
         ) : null}
 
-        {/* Registro cronológico de doses tomadas / esquecidas */}
+        {/* Registro cronológico de doses tomadas / esquecidas e eventos da caixa */}
         <Text
           style={[
             styles.logHeader,
@@ -359,7 +386,161 @@ export default function HistoricoScreen() {
           Histórico Detalhado
         </Text>
 
-        {sortedEvents.length === 0 ? (
+        <View style={styles.periodRow}>
+          {(
+            [
+              { id: 'doses', label: `Doses (${sortedEvents.length})` },
+              {
+                id: 'eventos',
+                label: `Eventos da Caixa (${filteredSystemEvents.length})`,
+              },
+            ] as Array<{ id: 'doses' | 'eventos'; label: string }>
+          ).map((tab) => {
+            const isSelected = historyView === tab.id;
+            return (
+              <TouchableOpacity
+                key={tab.id}
+                onPress={() => setHistoryView(tab.id)}
+                style={[
+                  styles.periodChip,
+                  {
+                    backgroundColor: isSelected
+                      ? colors.primary
+                      : colors.bgSurface,
+                    borderColor: isSelected
+                      ? colors.primary
+                      : colors.borderSubtle,
+                    borderWidth: colors.borderWidth,
+                    marginBottom: 10,
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.periodChipText,
+                    {
+                      color: isSelected ? '#FFFFFF' : colors.textPrimary,
+                      fontSize: scaleFont(16),
+                    },
+                  ]}
+                >
+                  {tab.label}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+
+        {historyView === 'eventos' ? (
+          filteredSystemEvents.length === 0 ? (
+            <View
+              style={[
+                styles.emptyCard,
+                {
+                  backgroundColor: colors.bgSurface,
+                  borderColor: colors.borderSubtle,
+                  borderWidth: colors.borderWidth,
+                },
+              ]}
+            >
+              <Text
+                style={[
+                  styles.emptyText,
+                  { color: colors.textMuted, fontSize: scaleFont(18) },
+                ]}
+              >
+                Nenhum evento de caixa registrado.
+              </Text>
+            </View>
+          ) : (
+            filteredSystemEvents.map((sev) => {
+              const info = getSystemEventBadge(sev.type);
+              const badgeBg =
+                info.tone === 'ok'
+                  ? colors.primaryBg
+                  : info.tone === 'urgent'
+                  ? colors.urgentBg
+                  : info.tone === 'warn'
+                  ? colors.accentGoldBg
+                  : colors.secondaryBg;
+              const badgeFg =
+                info.tone === 'ok'
+                  ? colors.primary
+                  : info.tone === 'urgent'
+                  ? colors.urgent
+                  : info.tone === 'warn'
+                  ? colors.accentGold
+                  : colors.secondary;
+              const dt = new Date(sev.timestamp);
+              const formattedTs = `${dt.toLocaleDateString('pt-BR')} ${dt.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`;
+
+              return (
+                <View
+                  key={sev.id}
+                  style={[
+                    styles.eventCard,
+                    {
+                      backgroundColor: colors.bgSurface,
+                      borderColor: colors.borderSubtle,
+                      borderWidth: colors.borderWidth,
+                      flexDirection: 'column',
+                      alignItems: 'flex-start',
+                      gap: 6,
+                    },
+                  ]}
+                >
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      justifyContent: 'space-between',
+                      width: '100%',
+                      alignItems: 'center',
+                    }}
+                  >
+                    <View
+                      style={[
+                        styles.eventChip,
+                        {
+                          backgroundColor: badgeBg,
+                          borderColor: badgeFg,
+                          borderWidth: isHighContrast ? 2 : 0,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={{
+                          color: badgeFg,
+                          fontSize: scaleFont(13),
+                          fontWeight: '800',
+                        }}
+                      >
+                        {sev.type}
+                      </Text>
+                    </View>
+                    <Text
+                      style={{
+                        color: colors.textMuted,
+                        fontSize: scaleFont(14),
+                        fontWeight: '600',
+                      }}
+                    >
+                      {formattedTs}
+                    </Text>
+                  </View>
+                  <Text
+                    style={{
+                      color: colors.textPrimary,
+                      fontSize: scaleFont(16),
+                      fontWeight: '600',
+                    }}
+                  >
+                    {sev.description}
+                  </Text>
+                </View>
+              );
+            })
+          )
+        ) : sortedEvents.length === 0 ? (
           <View
             style={[
               styles.emptyCard,

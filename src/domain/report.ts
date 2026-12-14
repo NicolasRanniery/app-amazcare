@@ -2,6 +2,7 @@ import { ClinicalReportData, Medication, DoseEvent } from './types';
 import { calculateAdherence } from './adherence';
 import { calculateStockEstimate } from './stock';
 import { formatDateISO } from './status';
+import { getEffectiveTimes } from './schedule';
 
 /**
  * Monta o objeto de dados clínicos estruturados para o relatório.
@@ -73,7 +74,7 @@ export function formatReportHtml(report: ClinicalReportData): string {
         <td style="padding: 10px; border-bottom: 1px solid #ddd;"><strong>${m.name}</strong> (${m.strength})</td>
         <td style="padding: 10px; border-bottom: 1px solid #ddd;">Gaveta ${m.drawer}</td>
         <td style="padding: 10px; border-bottom: 1px solid #ddd;">${m.dose.amount} ${m.dose.unit}</td>
-        <td style="padding: 10px; border-bottom: 1px solid #ddd;">${m.times.join(', ')}</td>
+        <td style="padding: 10px; border-bottom: 1px solid #ddd;">${getEffectiveTimes(m).join(', ')}</td>
         <td style="padding: 10px; border-bottom: 1px solid #ddd; font-weight: bold; color: ${
           metric && metric.percentage < 80 ? '#A31610' : '#0B5A25'
         };">${adherence}</td>
@@ -218,6 +219,7 @@ export function formatReportHtml(report: ClinicalReportData): string {
 
   <div class="footer">
     <p>Relatório gerado automaticamente pelo aplicativo AMAZCARE em conjunto com o gaveteiro inteligente (ESP32 + RTC DS3231). Os registros de abertura/fechamento de gaveta e confirmação do paciente servem de apoio à decisão clínica e monitoramento de idosos sob polifarmácia.</p>
+    <p><strong>Limitações declaradas:</strong> A tomada é inferida pelo ciclo de abertura e fechamento da gaveta (sem comprovação física de ingestão); o estoque é estimado por software com ajuste manual (sem sensor de peso/contagem); o funcionamento depende de energia, Wi-Fi e execução do aplicativo; capacidade fixa de 6 gavetas.</p>
   </div>
 </body>
 </html>

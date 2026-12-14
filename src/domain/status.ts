@@ -1,6 +1,8 @@
 import { DoseEvent, DoseStatus, ScheduledDose, Medication } from './types';
+import { getEffectiveTimes } from './schedule';
 
 export const DEFAULT_TOLERANCE_MINUTES = 60;
+export const DEFAULT_ADVANCE_WINDOW_MINUTES = 15;
 
 export interface StatusCalculationContext {
   now: Date;
@@ -109,12 +111,14 @@ export function calculateDoseStatus(
 }
 
 /**
- * Detecta se uma dose de um medicamento já foi tomada no mesmo dia/horário (Proteção contra repetição indevida).
+ * Detecta se uma dose de um medicamento já foi tomada no mesmo dia/horário ou intervalo recente
+ * (Proteção contra repetição indevida).
  */
 export function checkDuplicateDose(
   medicationId: string,
   scheduledFor: string,
-  events: DoseEvent[]
+  events: DoseEvent[],
+  minIntervalHours: number = 2
 ): { isDuplicate: boolean; lastTakenAt?: string } {
   const existing = events.find(
     (ev) =>
@@ -130,14 +134,19 @@ export function checkDuplicateDose(
     };
   }
 
-  // Verifica também se foi tomado em qualquer horário nas últimas 2 horas
+  // Verifica também se foi tomado em qualquer horário dentro do intervalo mínimo
   const scheduledDate = new Date(scheduledFor).getTime();
+  const minIntervalMs = Math.max(1, minIntervalHours) * 3600 * 1000;
   const recentTaken = events.find((ev) => {
-    if (ev.medicationId !== medicationId || ev.status !== 'registrada' || !ev.takenAt) {
+    if (
+      ev.medicationId !== medicationId ||
+      ev.status !== 'registrada' ||
+      !ev.takenAt
+    ) {
       return false;
     }
     const takenTime = new Date(ev.takenAt).getTime();
-    return Math.abs(scheduledDate - takenTime) < 2 * 3600 * 1000;
+    return Math.abs(scheduledDate - takenTime) < minIntervalMs;
   });
 
   if (recentTaken && recentTaken.takenAt) {
@@ -148,4 +157,118 @@ export function checkDuplicateDose(
   }
 
   return { isDuplicate: false };
+}
+
+/**
+ * Calcula o intervalo mínimo em horas entre doses da rotina de um medicamento.
+ */
+export function getMinRoutineIntervalHours(med: Medication): number {
+  if (med.scheduleMode === 'interval' && med.intervalHours && med.intervalHours > 0) {
+    return med.intervalHours;
+  }
+  const times = getEffectiveTimes(med);
+  if (times.length <= 1) return 12; // 1x ao dia: evita repetição nas próximas 12h
+  const mins = times
+    .map((t) => {
+      const [h, m] = t.split(':').map(Number);
+      return h * 60 + m;
+    })
+    .sort((a, b) => a - b);
+
+  let minDiff = 24 * 60;
+  for (let i = 1; i < mins.length; i++) {
+    minDiff = Math.min(minDiff, mins[i] - mins[i - 1]);
+  }
+  // Inclui a volta pela meia-noite
+  minDiff = Math.min(minDiff, 24 * 60 - mins[mins.length - 1] + mins[0]);
+  return Math.max(2, Math.round((minDiff / 60) * 10) / 10);
+}
+
+/**
+ * Verifica se o horário atual está dentro da janela de antecedência antes da dose prevista.
+ */
+export function isWithinAdvanceWindow(
+  dateStr: string,
+  timeStr: string,
+  now: Date,
+  advanceMinutes: number = DEFAULT_ADVANCE_WINDOW_MINUTES
+): boolean {
+  const scheduled = parseScheduledDate(dateStr, timeStr);
+  const diffBeforeMs = scheduled.getTime() - now.getTime();
+  const diffBeforeMin = diffBeforeMs / 60000;
+  return diffBeforeMin > 0 && diffBeforeMin <= advanceMinutes;
+}
+
+export type DrawerOpenClassification =
+  | { kind: 'ANTECIPADA'; scheduledFor: string; time: string }
+  | { kind: 'POS_TOLERANCIA'; scheduledFor: string; time: string }
+  | { kind: 'REPETICAO_INDEVIDA'; lastTakenAt: string; timeStr: string }
+  | { kind: 'ABERTURA_FORA_DE_HORARIO' };
+
+/**
+ * Classifica uma abertura de gaveta quando não há alarme tocando no momento (Seções 6.3, 7.4 e 7.5).
+ */
+export function classifyOutOfScheduleDrawerOpen(
+  med: Medication,
+  events: DoseEvent[],
+  now: Date,
+  globalToleranceMinutes: number = DEFAULT_TOLERANCE_MINUTES
+): DrawerOpenClassification {
+  const todayStr = formatDateISO(now);
+  const times = getEffectiveTimes(med);
+  const advanceMin = med.advanceWindowMinutes ?? DEFAULT_ADVANCE_WINDOW_MINUTES;
+  const toleranceMin = med.toleranceMinutes ?? globalToleranceMinutes;
+
+  // 1. Verifica abertura antecipada dentro da janela antecedencia_min
+  for (const t of times) {
+    const scheduledFor = `${todayStr}T${t}:00`;
+    const alreadyResolved = events.some(
+      (ev) => ev.medicationId === med.id && ev.scheduledFor === scheduledFor
+    );
+    if (!alreadyResolved && isWithinAdvanceWindow(todayStr, t, now, advanceMin)) {
+      return { kind: 'ANTECIPADA', scheduledFor, time: t };
+    }
+  }
+
+  // 2. Verifica se já foi tomada recentemente (risco de repetição indevida)
+  const minIntervalH = getMinRoutineIntervalHours(med);
+  const minIntervalMs = minIntervalH * 3600 * 1000;
+  const recentTaken = [...events]
+    .filter(
+      (ev) =>
+        ev.medicationId === med.id &&
+        ev.status === 'registrada' &&
+        !!ev.takenAt
+    )
+    .sort((a, b) => (b.takenAt || '').localeCompare(a.takenAt || ''))[0];
+
+  if (recentTaken && recentTaken.takenAt) {
+    const elapsedMs = now.getTime() - new Date(recentTaken.takenAt).getTime();
+    if (elapsedMs >= 0 && elapsedMs < minIntervalMs) {
+      return {
+        kind: 'REPETICAO_INDEVIDA',
+        lastTakenAt: recentTaken.takenAt,
+        timeStr: recentTaken.takenAt.slice(11, 16),
+      };
+    }
+  }
+
+  // 3. Verifica se existe dose de hoje que passou da tolerância (ex: esquecida automaticamente) e ainda não foi tomada
+  for (const t of [...times].reverse()) {
+    const scheduledFor = `${todayStr}T${t}:00`;
+    const scheduledDate = parseScheduledDate(todayStr, t);
+    const diffMin = (now.getTime() - scheduledDate.getTime()) / 60000;
+    const matched = events.find(
+      (ev) => ev.medicationId === med.id && ev.scheduledFor === scheduledFor
+    );
+    if (
+      diffMin > toleranceMin &&
+      (!matched || matched.status === 'esquecida')
+    ) {
+      return { kind: 'POS_TOLERANCIA', scheduledFor, time: t };
+    }
+  }
+
+  // 4. Caso contrário, é uma abertura fora de horário sem risco de duplicidade
+  return { kind: 'ABERTURA_FORA_DE_HORARIO' };
 }

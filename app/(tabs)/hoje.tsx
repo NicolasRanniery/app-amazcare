@@ -24,7 +24,9 @@ import {
   calculateDoseStatus,
   formatDateISO,
   checkDuplicateDose,
+  getMinRoutineIntervalHours,
 } from '../../src/domain/status';
+import { calculateStockEstimate } from '../../src/domain/stock';
 import { DrawerId, ScheduledDose } from '../../src/domain/types';
 
 export default function HojeScreen() {
@@ -36,6 +38,14 @@ export default function HojeScreen() {
 
   const deviceStatus = useDeviceStore((s) => s.status);
   const activeAlarm = useDeviceStore((s) => s.activeAlarm);
+  const duplicateOpenWarning = useDeviceStore((s) => s.duplicateOpenWarning);
+  const dismissDuplicateWarning = useDeviceStore((s) => s.dismissDuplicateWarning);
+  const lateOpenPrompt = useDeviceStore((s) => s.lateOpenPrompt);
+  const resolveLateOpenPrompt = useDeviceStore((s) => s.resolveLateOpenPrompt);
+  const autoMissedNotice = useDeviceStore((s) => s.autoMissedNotice);
+  const setAutoMissedNotice = useDeviceStore((s) => s.setAutoMissedNotice);
+  const longOpenDrawers = useDeviceStore((s) => s.longOpenDrawers);
+  const closeDrawer = useDeviceStore((s) => s.closeDrawer);
 
   const getNow = useSettingsStore((s) => s.getNow);
   const toleranceMinutes = useSettingsStore((s) => s.toleranceMinutes);
@@ -64,6 +74,11 @@ export default function HojeScreen() {
       : 'Boa noite!';
 
   // Doses programadas para o dia
+  const activeMedsList = medications.filter((m) => !m.archivedAt && !m.paused);
+  const lowOrEmptyStocks = activeMedsList
+    .map((m) => calculateStockEstimate(m))
+    .filter((s) => s.status !== 'ok');
+
   const dailyRaw = generateDailyDoses(medications, todayStr);
   const scheduledDoses: ScheduledDose[] = dailyRaw.map((d) => {
     const { status, event } = calculateDoseStatus(
@@ -76,7 +91,7 @@ export default function HojeScreen() {
       events,
       {
         now,
-        toleranceMinutes,
+        toleranceMinutes: d.medication.toleranceMinutes ?? toleranceMinutes,
         activeAlarmDate: activeAlarm?.date,
         activeAlarmTime: activeAlarm?.time,
         activeAlarmMedicationIds: activeAlarm?.medicationIds,
@@ -117,11 +132,12 @@ export default function HojeScreen() {
   }
 
   const handleTakePress = (dose: ScheduledDose) => {
-    // Verifica repetição indevida
+    // Verifica repetição indevida usando intervalo mínimo da rotina
     const dup = checkDuplicateDose(
       dose.medication.id,
       dose.scheduledFor,
-      events
+      events,
+      getMinRoutineIntervalHours(dose.medication)
     );
     if (dup.isDuplicate) {
       setConfirmModal({
@@ -215,6 +231,217 @@ export default function HojeScreen() {
               : 'Nenhuma'}
           </Text>
         </View>
+
+        {/* Indicador de Polifarmácia (>= 5 medicamentos ativos - Seção 9) */}
+        {activeMedsList.length >= 5 && (
+          <View
+            style={[
+              styles.activeAlarmBanner,
+              {
+                backgroundColor: colors.secondaryBg,
+                borderColor: colors.secondary,
+                borderWidth: colors.borderWidth,
+                padding: 12,
+                marginBottom: 10,
+              },
+            ]}
+          >
+            <Text
+              style={{
+                color: colors.secondary,
+                fontWeight: '800',
+                fontSize: scaleFont(16),
+              }}
+            >
+              💊 Polifarmácia ativa ({activeMedsList.length} medicamentos em uso)
+            </Text>
+            <Text
+              style={{
+                color: colors.textPrimary,
+                fontSize: scaleFont(15),
+                marginTop: 2,
+              }}
+            >
+              Atenção redobrada aos horários e às gavetas acesas na caixa.
+            </Text>
+          </View>
+        )}
+
+        {/* Alerta de Repetição Indevida ao abrir gaveta fora de hora (Seção 7.4) */}
+        {duplicateOpenWarning && (
+          <View
+            style={[
+              styles.activeAlarmBanner,
+              {
+                backgroundColor: colors.urgentBg,
+                borderColor: colors.urgent,
+                borderWidth: colors.borderWidthStrong,
+              },
+            ]}
+            accessibilityRole="alert"
+          >
+            <Text
+              style={[
+                styles.alarmBannerTitle,
+                { color: colors.urgent, fontSize: scaleFont(20) },
+              ]}
+            >
+              ⚠ REPETIÇÃO INDEVIDA (Gaveta {duplicateOpenWarning.drawer})
+            </Text>
+            <Text
+              style={[
+                styles.alarmBannerSub,
+                { color: colors.textPrimary, fontSize: scaleFont(17) },
+              ]}
+            >
+              Você já tomou {duplicateOpenWarning.medicationName} às{' '}
+              {duplicateOpenWarning.lastTakenTime}. Feche a gaveta para não tomar em duplicidade.
+            </Text>
+            <View style={{ flexDirection: 'row', gap: 8, marginTop: 10 }}>
+              <TouchableOpacity
+                onPress={() => closeDrawer(duplicateOpenWarning.drawer)}
+                style={{
+                  backgroundColor: colors.urgent,
+                  paddingHorizontal: 14,
+                  paddingVertical: 10,
+                  borderRadius: 10,
+                }}
+              >
+                <Text style={{ color: '#FFFFFF', fontWeight: '700', fontSize: scaleFont(15) }}>
+                  Fechar Gaveta {duplicateOpenWarning.drawer}
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={dismissDuplicateWarning}
+                style={{
+                  borderColor: colors.urgent,
+                  borderWidth: 1.5,
+                  paddingHorizontal: 14,
+                  paddingVertical: 10,
+                  borderRadius: 10,
+                }}
+              >
+                <Text style={{ color: colors.urgent, fontWeight: '700', fontSize: scaleFont(15) }}>
+                  Entendi
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        )}
+
+        {/* Aviso de Gaveta Aberta por Muito Tempo (> 5 min - Seção 6.3) */}
+        {longOpenDrawers.length > 0 && (
+          <View
+            style={[
+              styles.activeAlarmBanner,
+              {
+                backgroundColor: colors.accentGoldBg,
+                borderColor: colors.accentGold,
+                borderWidth: colors.borderWidthStrong,
+              },
+            ]}
+            accessibilityRole="alert"
+          >
+            <Text
+              style={[
+                styles.alarmBannerTitle,
+                { color: colors.accentGold, fontSize: scaleFont(19) },
+              ]}
+            >
+              ⏳ Gaveta aberta há mais de 5 minutos!
+            </Text>
+            <Text
+              style={[
+                styles.alarmBannerSub,
+                { color: colors.textPrimary, fontSize: scaleFont(16) },
+              ]}
+            >
+              Gaveta(s) {longOpenDrawers.join(', ')} ainda aberta(s). Lembre-se de fechar a caixa.
+            </Text>
+          </View>
+        )}
+
+        {/* Aviso de Dose Esquecida Automaticamente (Seção 7.5) */}
+        {autoMissedNotice && (
+          <View
+            style={[
+              styles.activeAlarmBanner,
+              {
+                backgroundColor: colors.urgentBg,
+                borderColor: colors.urgent,
+                borderWidth: colors.borderWidth,
+              },
+            ]}
+          >
+            <Text
+              style={[
+                styles.alarmBannerTitle,
+                { color: colors.urgent, fontSize: scaleFont(18) },
+              ]}
+            >
+              ✖ Dose marcada como esquecida
+            </Text>
+            <Text
+              style={[
+                styles.alarmBannerSub,
+                { color: colors.textPrimary, fontSize: scaleFont(16) },
+              ]}
+            >
+              O horário de tolerância para {autoMissedNotice.medicationName} ({autoMissedNotice.time}, Gaveta {autoMissedNotice.drawer}) expirou.
+            </Text>
+            <TouchableOpacity
+              onPress={() => setAutoMissedNotice(null)}
+              style={{ alignSelf: 'flex-end', marginTop: 6 }}
+            >
+              <Text style={{ color: colors.urgent, fontWeight: '700', fontSize: scaleFont(15) }}>
+                Fechar aviso ✕
+              </Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
+        {/* Aviso de Estoque Baixo ou Zerado (Seção 8) */}
+        {lowOrEmptyStocks.length > 0 && (
+          <TouchableOpacity
+            onPress={() => router.push('/(tabs)/estoque')}
+            style={[
+              styles.activeAlarmBanner,
+              {
+                backgroundColor: lowOrEmptyStocks.some((s) => s.status === 'esgotado')
+                  ? colors.urgentBg
+                  : colors.accentGoldBg,
+                borderColor: lowOrEmptyStocks.some((s) => s.status === 'esgotado')
+                  ? colors.urgent
+                  : colors.accentGold,
+                borderWidth: colors.borderWidth,
+              },
+            ]}
+          >
+            <Text
+              style={{
+                color: lowOrEmptyStocks.some((s) => s.status === 'esgotado')
+                  ? colors.urgent
+                  : colors.accentGold,
+                fontWeight: '800',
+                fontSize: scaleFont(17),
+              }}
+            >
+              📦 Atenção ao Estoque ({lowOrEmptyStocks.length})
+            </Text>
+            {lowOrEmptyStocks.map((stk) => (
+              <Text
+                key={stk.medicationId}
+                style={{
+                  color: colors.textPrimary,
+                  fontSize: scaleFont(15),
+                  marginTop: 3,
+                }}
+              >
+                • {stk.displayMessage}
+              </Text>
+            ))}
+          </TouchableOpacity>
+        )}
 
         {/* Alerta ativo em tela inicial se existir */}
         {activeAlarm && (
@@ -419,6 +646,21 @@ export default function HojeScreen() {
         onCancel={() =>
           setConfirmModal({ visible: false, type: 'take', dose: null })
         }
+      />
+
+      {/* Modal para abertura de gaveta após expirar a tolerância (Seção 7.5) */}
+      <ConfirmationModal
+        visible={!!lateOpenPrompt}
+        title="Dose fora do horário de tolerância"
+        message={
+          lateOpenPrompt
+            ? `Você abriu a Gaveta ${lateOpenPrompt.drawer} (${lateOpenPrompt.medicationName}) após a janela de tolerância da dose das ${lateOpenPrompt.time}. Deseja registrar esta dose como tomada com atraso?`
+            : ''
+        }
+        confirmLabel="Sim, registrar tomada atrasada"
+        cancelLabel="Não registrar (apenas conferindo)"
+        onConfirm={() => resolveLateOpenPrompt(true)}
+        onCancel={() => resolveLateOpenPrompt(false)}
       />
     </View>
   );

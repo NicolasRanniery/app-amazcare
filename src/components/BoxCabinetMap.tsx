@@ -52,13 +52,15 @@ export const BoxCabinetMap: React.FC<BoxCabinetMapProps> = ({
     const isDisabled = disabledDrawers.includes(id);
 
     const getLedColor = () => {
+      if (info.led === 'fast_blink') return '#D32F2F';
       if (info.led === 'on' || info.led === 'blink') return '#E6A100';
       return '#9AA9B8';
     };
 
     const getLedText = () => {
+      if (info.led === 'fast_blink') return 'Alerta rápido';
       if (info.led === 'blink') return 'Piscando';
-      if (info.led === 'on') return 'Aceso';
+      if (info.led === 'on') return 'Aceso fixo';
       return 'Apagado';
     };
 
@@ -126,6 +128,7 @@ export const BoxCabinetMap: React.FC<BoxCabinetMapProps> = ({
                 borderColor: isHighContrast ? '#000000' : '#334E39',
               },
               info.led === 'blink' && styles.ledBlink,
+              info.led === 'fast_blink' && styles.ledFastBlink,
             ]}
           />
         </View>
@@ -169,6 +172,9 @@ export const BoxCabinetMap: React.FC<BoxCabinetMapProps> = ({
                 { color: colors.textMuted, fontSize: scaleFont(14) },
                 (info.led === 'on' || info.led === 'blink') && {
                   color: colors.accentGold,
+                },
+                info.led === 'fast_blink' && {
+                  color: colors.urgent,
                 },
               ]}
             >
@@ -274,6 +280,10 @@ const styles = StyleSheet.create({
   ledBlink: {
     borderWidth: 2,
     backgroundColor: '#FFB800',
+  },
+  ledFastBlink: {
+    borderWidth: 2.5,
+    backgroundColor: '#D32F2F',
   },
   medName: {
     fontWeight: '700',

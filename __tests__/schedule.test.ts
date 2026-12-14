@@ -4,6 +4,8 @@ import {
   isTreatmentActive,
   isTreatmentFinished,
   findNextMoment,
+  computeTimesFromInterval,
+  findTimeCollisions,
 } from '../src/domain/schedule';
 import { Medication, ScheduledDose } from '../src/domain/types';
 
@@ -102,5 +104,26 @@ describe('Domain: schedule.ts', () => {
     const moments = groupDosesByMoment(scheduledDoses);
     const next = findNextMoment(moments);
     expect(next?.time).toBe('20:00');
+  });
+
+  it('computes fixed times from intervalHours and detects time collisions', () => {
+    expect(computeTimesFromInterval('06:00', 8)).toEqual(['06:00', '14:00', '22:00']);
+    expect(computeTimesFromInterval('08:00', 12)).toEqual(['08:00', '20:00']);
+
+    const collisions = findTimeCollisions(['08:00', '12:00'], [sampleMed1, sampleMed2]);
+    expect(collisions.length).toBe(2);
+    expect(collisions.map((c) => c.medicationName)).toEqual(
+      expect.arrayContaining(['Medicamento A', 'Medicamento B'])
+    );
+  });
+
+  it('respects paused medications and daysOfWeek filtering', () => {
+    const pausedMed: Medication = { ...sampleMed1, paused: true };
+    expect(isTreatmentActive(pausedMed, '2026-11-23')).toBe(false);
+
+    // 2026-11-23 is Monday (day 1)
+    const monWedMed: Medication = { ...sampleMed1, daysOfWeek: [1, 3] };
+    expect(isTreatmentActive(monWedMed, '2026-11-23')).toBe(true); // Monday
+    expect(isTreatmentActive(monWedMed, '2026-11-24')).toBe(false); // Tuesday
   });
 });

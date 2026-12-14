@@ -14,16 +14,34 @@ import { NumberStepper } from '../../src/components/NumberStepper';
 import { TimePresetPicker } from '../../src/components/TimePresetPicker';
 import { BoxCabinetMap } from '../../src/components/BoxCabinetMap';
 import { useMedicationStore } from '../../src/store/useMedicationStore';
+import { useDeviceStore } from '../../src/store/useDeviceStore';
 import { useSettingsStore } from '../../src/store/useSettingsStore';
 import { useAppTheme } from '../../src/theme/useAppTheme';
 import { formatDateISO } from '../../src/domain/status';
-import { DrawerId, DoseUnit, Medication } from '../../src/domain/types';
+import {
+  computeTimesFromInterval,
+  findTimeCollisions,
+} from '../../src/domain/schedule';
+import { DrawerId, DoseUnit, ScheduleMode } from '../../src/domain/types';
+
+const WEEK_DAYS = [
+  { id: 0, label: 'Dom' },
+  { id: 1, label: 'Seg' },
+  { id: 2, label: 'Ter' },
+  { id: 3, label: 'Qua' },
+  { id: 4, label: 'Qui' },
+  { id: 5, label: 'Sex' },
+  { id: 6, label: 'Sáb' },
+];
 
 export default function NovoRemedioScreen() {
   const router = useRouter();
   const medications = useMedicationStore((s) => s.medications);
   const addMedication = useMedicationStore((s) => s.addMedication);
+  const testDrawer = useDeviceStore((s) => s.testDrawer);
   const getNow = useSettingsStore((s) => s.getNow);
+  const defaultTolerance = useSettingsStore((s) => s.toleranceMinutes);
+  const defaultAdvance = useSettingsStore((s) => s.defaultAdvanceMinutes);
   const { colors, scaleFont, isHighContrast } = useAppTheme();
 
   const [step, setStep] = React.useState(1);
@@ -33,15 +51,63 @@ export default function NovoRemedioScreen() {
   const [strength, setStrength] = React.useState('');
   const [doseAmount, setDoseAmount] = React.useState(1);
   const [doseUnit, setDoseUnit] = React.useState<DoseUnit>('comprimido');
+  const [scheduleMode, setScheduleMode] = React.useState<ScheduleMode>('fixed');
   const [times, setTimes] = React.useState<string[]>(['08:00']);
+  const [intervalHours, setIntervalHours] = React.useState(8);
+  const [intervalStartTime, setIntervalStartTime] = React.useState('06:00');
+  const [daysOfWeek, setDaysOfWeek] = React.useState<number[]>([
+    0, 1, 2, 3, 4, 5, 6,
+  ]);
   const [startDate, setStartDate] = React.useState(formatDateISO(getNow()));
   const [hasEndDate, setHasEndDate] = React.useState(false);
+  const [durationDays, setDurationDays] = React.useState(7);
   const [endDate, setEndDate] = React.useState('');
+  const [toleranceMinutes, setToleranceMinutes] = React.useState(defaultTolerance);
+  const [advanceWindowMinutes, setAdvanceWindowMinutes] =
+    React.useState(defaultAdvance);
   const [drawer, setDrawer] = React.useState<DrawerId | null>(null);
   const [initialStock, setInitialStock] = React.useState(30);
   const [minAlert, setMinAlert] = React.useState(5);
   const [notes, setNotes] = React.useState('');
   const [errorMsg, setErrorMsg] = React.useState('');
+  const [testMessage, setTestMessage] = React.useState('');
+
+  const effectiveTimes = React.useMemo(() => {
+    if (scheduleMode === 'interval') {
+      return computeTimesFromInterval(intervalStartTime, intervalHours);
+    }
+    return [...times].sort();
+  }, [scheduleMode, times, intervalHours, intervalStartTime]);
+
+  const collisions = React.useMemo(
+    () => findTimeCollisions(effectiveTimes, medications),
+    [effectiveTimes, medications]
+  );
+
+  // Calcula endDate automaticamente a partir de durationDays se o usuário usar o stepper
+  const applyDurationDays = (days: number) => {
+    setDurationDays(days);
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(startDate.trim());
+    if (match) {
+      const start = new Date(
+        Number(match[1]),
+        Number(match[2]) - 1,
+        Number(match[3])
+      );
+      start.setDate(start.getDate() + Math.max(0, days - 1));
+      setEndDate(formatDateISO(start));
+    }
+  };
+
+  const toggleDayOfWeek = (dayId: number) => {
+    if (daysOfWeek.includes(dayId)) {
+      if (daysOfWeek.length > 1) {
+        setDaysOfWeek(daysOfWeek.filter((d) => d !== dayId));
+      }
+    } else {
+      setDaysOfWeek([...daysOfWeek, dayId].sort());
+    }
+  };
 
   // Gavetas ocupadas por outros remédios ativos
   const occupiedDrawers = medications
@@ -84,9 +150,27 @@ export default function NovoRemedioScreen() {
         return false;
       }
     } else if (currentStep === 3) {
-      if (times.length === 0) {
+      if (effectiveTimes.length === 0) {
         setErrorMsg('Selecione pelo menos um horário de tomada.');
         return false;
+      }
+      if (
+        scheduleMode === 'interval' &&
+        !/^([01]\d|2[0-3]):[0-5]\d$/.test(intervalStartTime.trim())
+      ) {
+        setErrorMsg('Informe o horário inicial no formato HH:MM (ex: 06:00).');
+        return false;
+      }
+    } else if (currentStep === 4) {
+      if (hasEndDate) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(endDate.trim())) {
+          setErrorMsg('Informe a data de término no formato AAAA-MM-DD.');
+          return false;
+        }
+        if (endDate.trim() < startDate.trim()) {
+          setErrorMsg('A data de término não pode ser anterior à data de início.');
+          return false;
+        }
       }
     } else if (currentStep === 5) {
       if (!drawer) {
@@ -122,14 +206,22 @@ export default function NovoRemedioScreen() {
         amount: doseAmount,
         unit: doseUnit,
       },
-      times: times.sort(),
-      startDate,
+      times: effectiveTimes,
+      scheduleMode,
+      intervalHours: scheduleMode === 'interval' ? intervalHours : undefined,
+      intervalStartTime:
+        scheduleMode === 'interval' ? intervalStartTime.trim() : undefined,
+      daysOfWeek,
+      startDate: startDate.trim(),
       endDate: hasEndDate && endDate.trim() ? endDate.trim() : null,
       drawer,
+      toleranceMinutes,
+      advanceWindowMinutes,
+      paused: false,
       notes: notes.trim() || undefined,
       stock: {
-        estimated: initialStock,
-        minAlert,
+        estimated: Math.max(1, initialStock),
+        minAlert: Math.max(1, minAlert),
         updatedAt: new Date().toISOString(),
       },
     });
@@ -344,7 +436,7 @@ export default function NovoRemedioScreen() {
           </View>
         )}
 
-        {/* Passo 3: Horários do dia */}
+        {/* Passo 3: Horários do dia (Fixos ou Intervalo) + Dias da semana + Colisão */}
         {step === 3 && (
           <View
             style={[
@@ -364,7 +456,179 @@ export default function NovoRemedioScreen() {
             >
               Em quais horários do dia este remédio deve ser tomado?
             </Text>
-            <TimePresetPicker times={times} onChange={setTimes} />
+
+            <View style={{ flexDirection: 'row', gap: 8, marginBottom: 14 }}>
+              {(
+                [
+                  { id: 'fixed', label: 'Horários fixos' },
+                  { id: 'interval', label: 'A cada X horas' },
+                ] as Array<{ id: ScheduleMode; label: string }>
+              ).map((m) => {
+                const selected = scheduleMode === m.id;
+                return (
+                  <TouchableOpacity
+                    key={m.id}
+                    onPress={() => setScheduleMode(m.id)}
+                    style={[
+                      styles.unitChip,
+                      {
+                        flex: 1,
+                        backgroundColor: selected
+                          ? colors.primaryBg
+                          : colors.bgSurface,
+                        borderColor: selected
+                          ? colors.primary
+                          : colors.borderSubtle,
+                        borderWidth: selected
+                          ? colors.borderWidthStrong
+                          : colors.borderWidth,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={{
+                        color: selected ? colors.primary : colors.textPrimary,
+                        fontWeight: '700',
+                        fontSize: scaleFont(16),
+                      }}
+                    >
+                      {m.label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            {scheduleMode === 'fixed' ? (
+              <TimePresetPicker times={times} onChange={setTimes} />
+            ) : (
+              <View>
+                <NumberStepper
+                  label="Intervalo entre doses:"
+                  value={intervalHours}
+                  onChange={setIntervalHours}
+                  min={2}
+                  max={24}
+                  step={2}
+                  unitLabel="horas"
+                />
+                <Text
+                  style={[
+                    styles.inputLabel,
+                    { color: colors.textPrimary, fontSize: scaleFont(17), marginTop: 10 },
+                  ]}
+                >
+                  Horário da primeira dose (HH:MM):
+                </Text>
+                <TextInput
+                  value={intervalStartTime}
+                  onChangeText={setIntervalStartTime}
+                  placeholder="Ex: 06:00"
+                  maxLength={5}
+                  placeholderTextColor={colors.textMuted}
+                  style={[
+                    styles.textInput,
+                    {
+                      backgroundColor: colors.bgSurface,
+                      borderColor: colors.borderSubtle,
+                      borderWidth: colors.borderWidth,
+                      color: colors.textPrimary,
+                      fontSize: scaleFont(19),
+                    },
+                  ]}
+                />
+                <Text
+                  style={{
+                    color: colors.primary,
+                    fontWeight: '700',
+                    fontSize: scaleFont(16),
+                    marginTop: 10,
+                  }}
+                >
+                  Horários gerados: {effectiveTimes.join(' · ')}
+                </Text>
+              </View>
+            )}
+
+            <Text
+              style={[
+                styles.inputLabel,
+                { color: colors.textPrimary, fontSize: scaleFont(18), marginTop: 16 },
+              ]}
+            >
+              Dias da semana:
+            </Text>
+            <View style={styles.unitRow}>
+              {WEEK_DAYS.map((day) => {
+                const active = daysOfWeek.includes(day.id);
+                return (
+                  <TouchableOpacity
+                    key={day.id}
+                    onPress={() => toggleDayOfWeek(day.id)}
+                    style={[
+                      styles.unitChip,
+                      {
+                        backgroundColor: active
+                          ? colors.primary
+                          : colors.bgSurface,
+                        borderColor: active
+                          ? colors.primary
+                          : colors.borderSubtle,
+                        borderWidth: colors.borderWidth,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={{
+                        color: active ? '#FFFFFF' : colors.textPrimary,
+                        fontWeight: '700',
+                        fontSize: scaleFont(15),
+                      }}
+                    >
+                      {day.label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            {collisions.length > 0 && (
+              <View
+                style={[
+                  styles.selectedDrawerBox,
+                  {
+                    backgroundColor: colors.accentGoldBg,
+                    borderColor: colors.accentGold,
+                    borderWidth: colors.borderWidth,
+                    marginTop: 14,
+                    alignItems: 'flex-start',
+                  },
+                ]}
+              >
+                <Text
+                  style={{
+                    color: colors.accentGold,
+                    fontWeight: '800',
+                    fontSize: scaleFont(16),
+                  }}
+                >
+                  ℹ Alerta Conjunto (Polifarmácia)
+                </Text>
+                <Text
+                  style={{
+                    color: colors.textPrimary,
+                    fontSize: scaleFont(15),
+                    marginTop: 4,
+                  }}
+                >
+                  Coincide com:{' '}
+                  {collisions
+                    .map((c) => `${c.medicationName} às ${c.time}`)
+                    .join('; ')}
+                  . A caixa tocará um único alarme acendendo as gavetas juntas.
+                </Text>
+              </View>
+            )}
           </View>
         )}
 
@@ -415,7 +679,13 @@ export default function NovoRemedioScreen() {
             />
 
             <TouchableOpacity
-              onPress={() => setHasEndDate(!hasEndDate)}
+              onPress={() => {
+                const next = !hasEndDate;
+                setHasEndDate(next);
+                if (next && !endDate) {
+                  applyDurationDays(durationDays);
+                }
+              }}
               style={styles.checkboxRow}
               accessibilityRole="checkbox"
               accessibilityState={{ checked: hasEndDate }}
@@ -445,10 +715,19 @@ export default function NovoRemedioScreen() {
 
             {hasEndDate && (
               <View style={{ marginTop: 12 }}>
+                <NumberStepper
+                  label="Duração em dias:"
+                  value={durationDays}
+                  onChange={applyDurationDays}
+                  min={1}
+                  max={180}
+                  unitLabel="dias"
+                />
+
                 <Text
                   style={[
                     styles.inputLabel,
-                    { color: colors.textPrimary, fontSize: scaleFont(18) },
+                    { color: colors.textPrimary, fontSize: scaleFont(18), marginTop: 8 },
                   ]}
                 >
                   Data de término (AAAA-MM-DD):
@@ -471,6 +750,27 @@ export default function NovoRemedioScreen() {
                 />
               </View>
             )}
+
+            <View style={{ marginTop: 14 }}>
+              <NumberStepper
+                label="Tolerância de atraso:"
+                value={toleranceMinutes}
+                onChange={setToleranceMinutes}
+                min={15}
+                max={180}
+                step={15}
+                unitLabel="minutos"
+              />
+              <NumberStepper
+                label="Antecedência permitida antes do horário:"
+                value={advanceWindowMinutes}
+                onChange={setAdvanceWindowMinutes}
+                min={0}
+                max={60}
+                step={5}
+                unitLabel="minutos"
+              />
+            </View>
           </View>
         )}
 
@@ -511,24 +811,52 @@ export default function NovoRemedioScreen() {
             />
 
             {drawer ? (
-              <View
-                style={[
-                  styles.selectedDrawerBox,
-                  {
-                    backgroundColor: colors.primaryBg,
-                    borderColor: colors.primary,
-                    borderWidth: colors.borderWidth,
-                  },
-                ]}
-              >
-                <Text
+              <View style={{ marginTop: 10 }}>
+                <View
                   style={[
-                    styles.selectedDrawerText,
-                    { color: colors.primary, fontSize: scaleFont(19) },
+                    styles.selectedDrawerBox,
+                    {
+                      backgroundColor: colors.primaryBg,
+                      borderColor: colors.primary,
+                      borderWidth: colors.borderWidth,
+                    },
                   ]}
                 >
-                  Gaveta selecionada: <Text style={{ fontWeight: '800' }}>Gaveta {drawer}</Text>
-                </Text>
+                  <Text
+                    style={[
+                      styles.selectedDrawerText,
+                      { color: colors.primary, fontSize: scaleFont(19) },
+                    ]}
+                  >
+                    Gaveta selecionada: <Text style={{ fontWeight: '800' }}>Gaveta {drawer}</Text>
+                  </Text>
+                </View>
+
+                <AccessibleButton
+                  title={`💡 Testar Gaveta ${drawer} (LED + Buzzer)`}
+                  onPress={async () => {
+                    await testDrawer(drawer);
+                    setTestMessage(
+                      `LED da Gaveta ${drawer} aceso e bip curto acionado na caixa!`
+                    );
+                    setTimeout(() => setTestMessage(''), 3500);
+                  }}
+                  variant="secondary"
+                />
+
+                {testMessage ? (
+                  <Text
+                    style={{
+                      color: colors.secondary,
+                      fontWeight: '700',
+                      fontSize: scaleFont(15),
+                      textAlign: 'center',
+                      marginTop: 4,
+                    }}
+                  >
+                    {testMessage}
+                  </Text>
+                ) : null}
               </View>
             ) : null}
           </View>
@@ -642,7 +970,7 @@ export default function NovoRemedioScreen() {
                   { color: colors.textMuted, fontSize: scaleFont(17) },
                 ]}
               >
-                • Horários: <Text style={{ fontWeight: '800', color: colors.textPrimary }}>{times.join(', ')}</Text>
+                • Horários: <Text style={{ fontWeight: '800', color: colors.textPrimary }}>{effectiveTimes.join(', ')}</Text>
               </Text>
               <Text
                 style={[

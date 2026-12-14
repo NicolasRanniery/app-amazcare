@@ -1,6 +1,6 @@
 import { Medication, DoseEvent, AdherenceMetrics } from './types';
 import { formatDateISO, parseScheduledDate } from './status';
-import { isTreatmentActive } from './schedule';
+import { isTreatmentActive, getEffectiveTimes } from './schedule';
 
 /**
  * Calcula as métricas de adesão do paciente para um determinado período de dias.
@@ -47,7 +47,7 @@ export function calculateAdherence(
 
     for (const med of medications) {
       if (isTreatmentActive(med, dayStr)) {
-        const dosesCount = med.times.length;
+        const dosesCount = getEffectiveTimes(med).length;
         dayScheduled += dosesCount;
         totalScheduled += dosesCount;
 

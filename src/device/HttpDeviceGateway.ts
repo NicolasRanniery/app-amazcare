@@ -4,6 +4,8 @@ import {
   DeviceStatus,
   DeviceEvent,
   LedMode,
+  BuzzerMode,
+  DrawerHardwareStatus,
   ObservableLike,
   Unsubscribe,
 } from './DeviceGateway';
@@ -42,19 +44,19 @@ export class HttpDeviceGateway implements DeviceGateway {
   private statusSubject: SimpleObservable<DeviceStatus>;
   private eventSubject: SimpleObservable<DeviceEvent | null>;
   private socket: WebSocket | null = null;
-  private pollInterval: any = null;
+  private pollInterval: ReturnType<typeof setInterval> | null = null;
 
   constructor(host: string = 'http://amazcare.local') {
     this.baseUrl = host;
     this.wsUrl = host.replace(/^http/, 'ws') + '/ws';
 
-    const initialDrawers: Record<DrawerId, { open: boolean; led: LedMode }> = {
-      1: { open: false, led: 'off' },
-      2: { open: false, led: 'off' },
-      3: { open: false, led: 'off' },
-      4: { open: false, led: 'off' },
-      5: { open: false, led: 'off' },
-      6: { open: false, led: 'off' },
+    const initialDrawers: Record<DrawerId, DrawerHardwareStatus> = {
+      1: { open: false, led: 'off', workflowState: 'OCIOSA' },
+      2: { open: false, led: 'off', workflowState: 'OCIOSA' },
+      3: { open: false, led: 'off', workflowState: 'OCIOSA' },
+      4: { open: false, led: 'off', workflowState: 'OCIOSA' },
+      5: { open: false, led: 'off', workflowState: 'OCIOSA' },
+      6: { open: false, led: 'off', workflowState: 'OCIOSA' },
     };
 
     this.statusSubject = new SimpleObservable<DeviceStatus>({
@@ -62,6 +64,7 @@ export class HttpDeviceGateway implements DeviceGateway {
       clockOk: false,
       drawers: initialDrawers,
       buzzer: false,
+      buzzerMode: 'off',
     });
     this.eventSubject = new SimpleObservable<DeviceEvent | null>(null);
 
@@ -85,8 +88,17 @@ export class HttpDeviceGateway implements DeviceGateway {
         this.socket = new WebSocket(this.wsUrl);
         this.socket.onmessage = (event) => {
           try {
-            const data: DeviceEvent = JSON.parse(event.data);
-            this.eventSubject.next(data);
+            const data = JSON.parse(event.data);
+            if (data.tipo === 'heartbeat') {
+              const cur = this.statusSubject.getValue();
+              this.statusSubject.next({
+                ...cur,
+                online: true,
+                lastHeartbeatAt: new Date().toISOString(),
+              });
+              return;
+            }
+            this.eventSubject.next(data as DeviceEvent);
           } catch {}
         };
         this.socket.onerror = () => {
@@ -100,6 +112,12 @@ export class HttpDeviceGateway implements DeviceGateway {
 
   private markOffline(): void {
     const cur = this.statusSubject.getValue();
+    if (cur.online) {
+      this.eventSubject.next({
+        type: 'BOX_OFFLINE',
+        at: new Date().toISOString(),
+      });
+    }
     this.statusSubject.next({ ...cur, online: false });
   }
 
@@ -108,32 +126,55 @@ export class HttpDeviceGateway implements DeviceGateway {
       const res = await fetch(`${this.baseUrl}/status`);
       if (!res.ok) throw new Error('Status not ok');
       const data = await res.json();
+      const prev = this.statusSubject.getValue();
 
-      const drawers: Record<DrawerId, { open: boolean; led: LedMode }> = {
-        1: { open: false, led: 'off' },
-        2: { open: false, led: 'off' },
-        3: { open: false, led: 'off' },
-        4: { open: false, led: 'off' },
-        5: { open: false, led: 'off' },
-        6: { open: false, led: 'off' },
+      const drawers: Record<DrawerId, DrawerHardwareStatus> = {
+        1: { open: false, led: 'off', workflowState: 'OCIOSA' },
+        2: { open: false, led: 'off', workflowState: 'OCIOSA' },
+        3: { open: false, led: 'off', workflowState: 'OCIOSA' },
+        4: { open: false, led: 'off', workflowState: 'OCIOSA' },
+        5: { open: false, led: 'off', workflowState: 'OCIOSA' },
+        6: { open: false, led: 'off', workflowState: 'OCIOSA' },
       };
 
       if (Array.isArray(data.drawers)) {
         for (const d of data.drawers) {
           const id = d.id as DrawerId;
           if (drawers[id]) {
-            drawers[id] = { open: !!d.open, led: d.led || 'off' };
+            const led: LedMode = d.led || 'off';
+            drawers[id] = {
+              open: !!d.open,
+              led,
+              workflowState: d.open
+                ? led === 'on'
+                  ? 'ABERTA_PARA_TOMADA'
+                  : 'ABERTA_SEM_DOSE'
+                : led === 'blink'
+                ? 'ALERTANDO'
+                : 'OCIOSA',
+            };
           }
         }
       }
 
+      const nowIso = new Date().toISOString();
       this.statusSubject.next({
         online: true,
-        lastSyncAt: data.lastSyncAt || new Date().toISOString(),
+        lastSyncAt: data.lastSyncAt || nowIso,
+        lastHeartbeatAt: nowIso,
         clockOk: !!data.rtc?.synced,
         drawers,
         buzzer: !!data.buzzer,
+        buzzerMode: data.buzzer ? 'on' : 'off',
       });
+
+      if (!prev.online) {
+        this.eventSubject.next({ type: 'BOX_ONLINE', at: nowIso });
+        const leds = ([1, 2, 3, 4, 5, 6] as DrawerId[]).map(
+          (id) => drawers[id].led
+        );
+        await this.syncState(leds, data.buzzer ? 'on' : 'off');
+      }
     } catch {
       this.markOffline();
     }
@@ -160,6 +201,16 @@ export class HttpDeviceGateway implements DeviceGateway {
     }
   }
 
+  async syncState(leds: LedMode[], buzzer: BuzzerMode): Promise<void> {
+    try {
+      await fetch(`${this.baseUrl}/cmd`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cmd: 'sync', leds, buzzer }),
+      });
+    } catch {}
+  }
+
   async triggerAlarm(drawers: DrawerId[]): Promise<void> {
     try {
       await fetch(`${this.baseUrl}/alarm`, {
@@ -170,18 +221,27 @@ export class HttpDeviceGateway implements DeviceGateway {
     } catch {}
   }
 
-  async stopAlarm(): Promise<void> {
+  async stopAlarm(drawers?: DrawerId[]): Promise<void> {
     try {
       await fetch(`${this.baseUrl}/alarm`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'stop' }),
+        body: JSON.stringify({ action: 'stop', drawers }),
+      });
+    } catch {}
+  }
+
+  async testDrawer(drawer: DrawerId): Promise<void> {
+    try {
+      await fetch(`${this.baseUrl}/cmd`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cmd: 'teste', gaveta: drawer }),
       });
     } catch {}
   }
 
   async openDrawer(drawer: DrawerId): Promise<void> {
-    // Para teste via API com ESP32 real se suportado
     try {
       await fetch(`${this.baseUrl}/drawer/${drawer}/open`, { method: 'POST' });
     } catch {}

@@ -1,12 +1,18 @@
 import { Medication, StockEstimate, StockStatusLevel } from './types';
+import { getEffectiveTimes } from './schedule';
 
 /**
  * Calcula a estimativa de estoque, autonomia em dias e status de um medicamento.
  */
 export function calculateStockEstimate(medication: Medication): StockEstimate {
-  const dailyDoseCount = medication.times.length;
+  const effectiveTimes = getEffectiveTimes(medication);
+  const dailyDoseCount = effectiveTimes.length;
   const amountPerDose = medication.dose.amount || 1;
-  const dailyAmount = dailyDoseCount * amountPerDose;
+  const daysPerWeek =
+    medication.daysOfWeek && medication.daysOfWeek.length > 0
+      ? medication.daysOfWeek.length
+      : 7;
+  const dailyAmount = (dailyDoseCount * amountPerDose * daysPerWeek) / 7;
 
   const estimated = Math.max(0, medication.stock.estimated);
   const minAlert = Math.max(0, medication.stock.minAlert);
@@ -21,10 +27,10 @@ export function calculateStockEstimate(medication: Medication): StockEstimate {
 
   if (estimated <= 0) {
     status = 'esgotado';
-    displayMessage = 'Estoque esgotado. Reabasteça a gaveta.';
+    displayMessage = `Estoque esgotado de ${medication.name}. Compre/reponha a gaveta.`;
   } else if (estimated <= minAlert) {
     status = 'baixo';
-    displayMessage = `Estoque baixo: restam ${estimated} ${medication.dose.unit}(s) (dá para ~${daysRemaining} dia${daysRemaining === 1 ? '' : 's'}).`;
+    displayMessage = `Estoque baixo: restam ${daysRemaining} dia${daysRemaining === 1 ? '' : 's'} de ${medication.name} (${estimated} ${medication.dose.unit}(s)). Compre/reponha.`;
   } else {
     status = 'ok';
     displayMessage = `Estoque suficiente: restam ${estimated} ${medication.dose.unit}(s) (dá para ~${daysRemaining} dia${daysRemaining === 1 ? '' : 's'}).`;

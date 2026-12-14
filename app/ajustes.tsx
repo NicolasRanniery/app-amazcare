@@ -6,6 +6,7 @@ import {
   StyleSheet,
   TouchableOpacity,
   Switch,
+  TextInput,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { HeaderWithSettings } from '../src/components/HeaderWithSettings';
@@ -14,6 +15,7 @@ import { NumberStepper } from '../src/components/NumberStepper';
 import { useSettingsStore, TextScalePreference } from '../src/store/useSettingsStore';
 import { useDeviceStore } from '../src/store/useDeviceStore';
 import { useAppTheme } from '../src/theme/useAppTheme';
+import { DrawerId } from '../src/domain/types';
 
 export default function AjustesScreen() {
   const router = useRouter();
@@ -25,9 +27,30 @@ export default function AjustesScreen() {
   const setVoiceInstructions = useSettingsStore((s) => s.setVoiceInstructions);
   const toleranceMinutes = useSettingsStore((s) => s.toleranceMinutes);
   const setToleranceMinutes = useSettingsStore((s) => s.setToleranceMinutes);
+  const reminderIntervalMinutes = useSettingsStore(
+    (s) => s.reminderIntervalMinutes
+  );
+  const setReminderIntervalMinutes = useSettingsStore(
+    (s) => s.setReminderIntervalMinutes
+  );
+  const defaultAdvanceMinutes = useSettingsStore(
+    (s) => s.defaultAdvanceMinutes
+  );
+  const setDefaultAdvanceMinutes = useSettingsStore(
+    (s) => s.setDefaultAdvanceMinutes
+  );
+  const caregiverEnabled = useSettingsStore((s) => s.caregiverEnabled);
+  const caregiverName = useSettingsStore((s) => s.caregiverName);
+  const caregiverContact = useSettingsStore((s) => s.caregiverContact);
+  const caregiverNotifications = useSettingsStore(
+    (s) => s.caregiverNotifications
+  );
+  const setCaregiverConfig = useSettingsStore((s) => s.setCaregiverConfig);
 
   const deviceStatus = useDeviceStore((s) => s.status);
   const toggleWifi = useDeviceStore((s) => s.toggleWifi);
+  const testDrawer = useDeviceStore((s) => s.testDrawer);
+  const [testedMsg, setTestedMsg] = React.useState('');
 
   const { colors, scaleFont, isHighContrast } = useAppTheme();
   const deviceMode = process.env.EXPO_PUBLIC_DEVICE_MODE || 'mock';
@@ -311,7 +334,7 @@ export default function AjustesScreen() {
           </View>
         </View>
 
-        {/* Tolerância para Esquecimento */}
+        {/* Tolerância, Lembretes e Antecedência */}
         <View
           style={[
             styles.sectionCard,
@@ -328,7 +351,7 @@ export default function AjustesScreen() {
               { color: colors.textPrimary, fontSize: scaleFont(22) },
             ]}
           >
-            Tolerância para Esquecimento
+            Tolerância e Lembretes
           </Text>
           <Text
             style={[
@@ -336,11 +359,11 @@ export default function AjustesScreen() {
               { color: colors.textMuted, fontSize: scaleFont(16) },
             ]}
           >
-            Tempo após o horário para que uma dose não tomada seja considerada automaticamente como esquecida.
+            Configure os prazos de esquecimento, repetição do alarme e abertura antecipada.
           </Text>
 
           <NumberStepper
-            label="Janela de tolerância:"
+            label="Janela de tolerância para esquecimento:"
             value={toleranceMinutes}
             onChange={setToleranceMinutes}
             min={15}
@@ -348,6 +371,208 @@ export default function AjustesScreen() {
             step={15}
             unitLabel="minutos"
           />
+
+          <NumberStepper
+            label="Intervalo de repetição dos lembretes:"
+            value={reminderIntervalMinutes}
+            onChange={setReminderIntervalMinutes}
+            min={5}
+            max={30}
+            step={5}
+            unitLabel="minutos"
+          />
+
+          <NumberStepper
+            label="Antecedência padrão permitida:"
+            value={defaultAdvanceMinutes}
+            onChange={setDefaultAdvanceMinutes}
+            min={0}
+            max={60}
+            step={5}
+            unitLabel="minutos"
+          />
+        </View>
+
+        {/* Teste de Gavetas da Caixa (Seção 4 e 12) */}
+        <View
+          style={[
+            styles.sectionCard,
+            {
+              backgroundColor: colors.bgSurface,
+              borderColor: colors.borderSubtle,
+              borderWidth: colors.borderWidth,
+            },
+          ]}
+        >
+          <Text
+            style={[
+              styles.sectionTitle,
+              { color: colors.textPrimary, fontSize: scaleFont(22) },
+            ]}
+          >
+            Testar Gavetas da Caixa
+          </Text>
+          <Text
+            style={[
+              styles.sectionDesc,
+              { color: colors.textMuted, fontSize: scaleFont(16) },
+            ]}
+          >
+            Acende o LED e toca um bip curto na caixa física para confirmar qual gaveta corresponde a cada número.
+          </Text>
+
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+            {([1, 2, 3, 4, 5, 6] as DrawerId[]).map((d) => (
+              <TouchableOpacity
+                key={d}
+                onPress={async () => {
+                  await testDrawer(d);
+                  setTestedMsg(`Teste enviado: Gaveta ${d} com LED aceso e bip curto!`);
+                  setTimeout(() => setTestedMsg(''), 3500);
+                }}
+                style={{
+                  minWidth: '30%',
+                  flex: 1,
+                  minHeight: 48,
+                  borderRadius: 10,
+                  borderWidth: colors.borderWidth,
+                  borderColor: colors.secondary,
+                  backgroundColor: colors.secondaryBg,
+                  justifyContent: 'center',
+                  alignItems: 'center',
+                  paddingVertical: 10,
+                }}
+              >
+                <Text
+                  style={{
+                    color: colors.secondary,
+                    fontWeight: '700',
+                    fontSize: scaleFont(16),
+                  }}
+                >
+                  💡 Gaveta {d}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+
+          {testedMsg ? (
+            <Text
+              style={{
+                color: colors.primary,
+                fontWeight: '700',
+                fontSize: scaleFont(15),
+                marginTop: 10,
+              }}
+            >
+              ✔ {testedMsg}
+            </Text>
+          ) : null}
+        </View>
+
+        {/* Notificações Remotas ao Cuidador (Seção 11 - Opcional) */}
+        <View
+          style={[
+            styles.sectionCard,
+            {
+              backgroundColor: colors.bgSurface,
+              borderColor: colors.borderSubtle,
+              borderWidth: colors.borderWidth,
+            },
+          ]}
+        >
+          <View style={styles.switchRow}>
+            <View style={{ flex: 1, paddingRight: 10 }}>
+              <Text
+                style={[
+                  styles.switchTitle,
+                  { color: colors.textPrimary, fontSize: scaleFont(20) },
+                ]}
+              >
+                Avisos ao Cuidador (Opcional)
+              </Text>
+              <Text
+                style={[
+                  styles.switchDesc,
+                  { color: colors.textMuted, fontSize: scaleFont(16) },
+                ]}
+              >
+                Registra notificações remotas em caso de esquecimento, estoque baixo ou repetição indevida.
+              </Text>
+            </View>
+            <Switch
+              value={caregiverEnabled}
+              onValueChange={(val) => setCaregiverConfig({ enabled: val })}
+              trackColor={{
+                false: colors.borderSubtle,
+                true: colors.primary,
+              }}
+              thumbColor="#FFFFFF"
+            />
+          </View>
+
+          {caregiverEnabled && (
+            <View style={{ marginTop: 12, gap: 10 }}>
+              <TextInput
+                placeholder="Nome do cuidador ou familiar"
+                placeholderTextColor={colors.textMuted}
+                value={caregiverName}
+                onChangeText={(text) => setCaregiverConfig({ name: text })}
+                style={{
+                  borderWidth: colors.borderWidth,
+                  borderColor: colors.borderSubtle,
+                  borderRadius: 10,
+                  paddingHorizontal: 12,
+                  paddingVertical: 10,
+                  color: colors.textPrimary,
+                  backgroundColor: colors.bgCanvas,
+                  fontSize: scaleFont(17),
+                }}
+              />
+              <TextInput
+                placeholder="Telefone / WhatsApp / E-mail"
+                placeholderTextColor={colors.textMuted}
+                value={caregiverContact}
+                onChangeText={(text) => setCaregiverConfig({ contact: text })}
+                style={{
+                  borderWidth: colors.borderWidth,
+                  borderColor: colors.borderSubtle,
+                  borderRadius: 10,
+                  paddingHorizontal: 12,
+                  paddingVertical: 10,
+                  color: colors.textPrimary,
+                  backgroundColor: colors.bgCanvas,
+                  fontSize: scaleFont(17),
+                }}
+              />
+              {caregiverNotifications.length > 0 && (
+                <View style={{ marginTop: 4 }}>
+                  <Text
+                    style={{
+                      color: colors.textMuted,
+                      fontWeight: '700',
+                      fontSize: scaleFont(15),
+                      marginBottom: 4,
+                    }}
+                  >
+                    Últimos avisos enviados ao cuidador:
+                  </Text>
+                  {caregiverNotifications.slice(0, 3).map((cn) => (
+                    <Text
+                      key={cn.id}
+                      style={{
+                        color: colors.textPrimary,
+                        fontSize: scaleFont(14),
+                        marginVertical: 2,
+                      }}
+                    >
+                      • [{cn.type}] {cn.message}
+                    </Text>
+                  ))}
+                </View>
+              )}
+            </View>
+          )}
         </View>
 
         {/* Botão para o Modo de Demonstração (Banca) */}

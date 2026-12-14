@@ -4,6 +4,8 @@ import {
   DeviceStatus,
   DeviceEvent,
   LedMode,
+  BuzzerMode,
+  DrawerHardwareStatus,
   ObservableLike,
   Unsubscribe,
 } from './DeviceGateway';
@@ -41,23 +43,27 @@ export class MockDeviceGateway implements DeviceGateway {
   private eventSubject: SimpleObservable<DeviceEvent | null>;
   private activeAlarmDrawers: DrawerId[] = [];
   private syncedMedications: Medication[] = [];
+  private testTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor() {
-    const initialDrawers: Record<DrawerId, { open: boolean; led: LedMode }> = {
-      1: { open: false, led: 'off' },
-      2: { open: false, led: 'off' },
-      3: { open: false, led: 'off' },
-      4: { open: false, led: 'off' },
-      5: { open: false, led: 'off' },
-      6: { open: false, led: 'off' },
+    const initialDrawers: Record<DrawerId, DrawerHardwareStatus> = {
+      1: { open: false, led: 'off', workflowState: 'OCIOSA' },
+      2: { open: false, led: 'off', workflowState: 'OCIOSA' },
+      3: { open: false, led: 'off', workflowState: 'OCIOSA' },
+      4: { open: false, led: 'off', workflowState: 'OCIOSA' },
+      5: { open: false, led: 'off', workflowState: 'OCIOSA' },
+      6: { open: false, led: 'off', workflowState: 'OCIOSA' },
     };
 
+    const nowIso = new Date().toISOString();
     const initialStatus: DeviceStatus = {
       online: true,
-      lastSyncAt: new Date().toISOString(),
+      lastSyncAt: nowIso,
+      lastHeartbeatAt: nowIso,
       clockOk: true,
       drawers: initialDrawers,
       buzzer: false,
+      buzzerMode: 'off',
     };
 
     this.statusSubject = new SimpleObservable<DeviceStatus>(initialStatus);
@@ -75,146 +81,323 @@ export class MockDeviceGateway implements DeviceGateway {
   async syncSchedule(meds: Medication[]): Promise<void> {
     this.syncedMedications = [...meds];
     const current = this.statusSubject.getValue();
+    const nowIso = new Date().toISOString();
     this.statusSubject.next({
       ...current,
-      lastSyncAt: new Date().toISOString(),
+      lastSyncAt: nowIso,
+      lastHeartbeatAt: nowIso,
       clockOk: true,
     });
   }
 
-  async triggerAlarm(drawers: DrawerId[]): Promise<void> {
-    this.activeAlarmDrawers = [...drawers];
+  async syncState(leds: LedMode[], buzzer: BuzzerMode): Promise<void> {
     const current = this.statusSubject.getValue();
     const updatedDrawers = { ...current.drawers };
-
-    for (const d of drawers) {
-      updatedDrawers[d] = {
-        ...updatedDrawers[d],
-        led: 'on',
+    ([1, 2, 3, 4, 5, 6] as DrawerId[]).forEach((id, idx) => {
+      updatedDrawers[id] = {
+        ...updatedDrawers[id],
+        led: leds[idx] ?? 'off',
       };
-    }
+    });
 
     this.statusSubject.next({
       ...current,
-      buzzer: true,
+      drawers: updatedDrawers,
+      buzzer: buzzer !== 'off',
+      buzzerMode: buzzer,
+      lastSyncAt: new Date().toISOString(),
+    });
+  }
+
+  async triggerAlarm(drawers: DrawerId[]): Promise<void> {
+    this.activeAlarmDrawers = Array.from(new Set(drawers));
+    const current = this.statusSubject.getValue();
+    const updatedDrawers = { ...current.drawers };
+
+    for (const d of this.activeAlarmDrawers) {
+      updatedDrawers[d] = {
+        ...updatedDrawers[d],
+        led: updatedDrawers[d].open ? 'on' : 'blink',
+        workflowState: updatedDrawers[d].open ? 'ABERTA_PARA_TOMADA' : 'ALERTANDO',
+      };
+    }
+
+    const anyAlerting = ([1, 2, 3, 4, 5, 6] as DrawerId[]).some(
+      (id) => updatedDrawers[id].workflowState === 'ALERTANDO'
+    );
+
+    this.statusSubject.next({
+      ...current,
+      buzzer: anyAlerting,
+      buzzerMode: anyAlerting ? 'on' : 'off',
       drawers: updatedDrawers,
     });
 
     this.eventSubject.next({
       type: 'ALARM_STARTED',
-      drawers,
+      drawers: this.activeAlarmDrawers,
       at: new Date().toISOString(),
     });
   }
 
-  async stopAlarm(): Promise<void> {
-    this.activeAlarmDrawers = [];
+  async stopAlarm(drawers?: DrawerId[]): Promise<void> {
+    const targets = drawers && drawers.length > 0 ? drawers : ([1, 2, 3, 4, 5, 6] as DrawerId[]);
+    this.activeAlarmDrawers = this.activeAlarmDrawers.filter(
+      (d) => !targets.includes(d)
+    );
+
     const current = this.statusSubject.getValue();
     const updatedDrawers = { ...current.drawers };
 
-    for (const key of [1, 2, 3, 4, 5, 6] as DrawerId[]) {
+    for (const key of targets) {
       updatedDrawers[key] = {
         ...updatedDrawers[key],
         led: 'off',
+        workflowState: updatedDrawers[key].open ? 'ABERTA_SEM_DOSE' : 'OCIOSA',
       };
     }
 
+    const anyStillAlerting = ([1, 2, 3, 4, 5, 6] as DrawerId[]).some(
+      (id) => updatedDrawers[id].workflowState === 'ALERTANDO'
+    );
+
     this.statusSubject.next({
       ...current,
-      buzzer: false,
+      buzzer: anyStillAlerting,
+      buzzerMode: anyStillAlerting ? 'on' : 'off',
       drawers: updatedDrawers,
     });
   }
 
+  async testDrawer(drawer: DrawerId): Promise<void> {
+    if (this.testTimer) {
+      clearTimeout(this.testTimer);
+      this.testTimer = null;
+    }
+
+    const current = this.statusSubject.getValue();
+    const prevLed = current.drawers[drawer].led;
+    const prevBuzzer = current.buzzer;
+    const prevBuzzerMode = current.buzzerMode;
+
+    this.statusSubject.next({
+      ...current,
+      buzzer: true,
+      buzzerMode: 'beep_curto',
+      drawers: {
+        ...current.drawers,
+        [drawer]: {
+          ...current.drawers[drawer],
+          led: 'on',
+        },
+      },
+    });
+
+    this.eventSubject.next({
+      type: 'TEST_DRAWER',
+      drawer,
+      at: new Date().toISOString(),
+    });
+
+    this.testTimer = setTimeout(() => {
+      const latest = this.statusSubject.getValue();
+      if (latest.drawers[drawer].workflowState === 'OCIOSA') {
+        this.statusSubject.next({
+          ...latest,
+          buzzer: prevBuzzer,
+          buzzerMode: prevBuzzerMode,
+          drawers: {
+            ...latest.drawers,
+            [drawer]: {
+              ...latest.drawers[drawer],
+              led: prevLed,
+            },
+          },
+        });
+      }
+    }, 1500);
+  }
+
+  async acceptEarlyDose(drawer: DrawerId): Promise<void> {
+    const current = this.statusSubject.getValue();
+    if (!this.activeAlarmDrawers.includes(drawer)) {
+      this.activeAlarmDrawers.push(drawer);
+    }
+    const updatedDrawers = {
+      ...current.drawers,
+      [drawer]: {
+        ...current.drawers[drawer],
+        led: 'on' as LedMode,
+        workflowState: 'ABERTA_PARA_TOMADA' as const,
+      },
+    };
+    const anyAlerting = ([1, 2, 3, 4, 5, 6] as DrawerId[]).some(
+      (id) => updatedDrawers[id].workflowState === 'ALERTANDO'
+    );
+
+    this.statusSubject.next({
+      ...current,
+      buzzer: anyAlerting,
+      buzzerMode: anyAlerting ? 'on' : 'off',
+      drawers: updatedDrawers,
+    });
+  }
+
+  async triggerDuplicateWarning(drawer: DrawerId): Promise<void> {
+    const current = this.statusSubject.getValue();
+    this.statusSubject.next({
+      ...current,
+      buzzer: true,
+      buzzerMode: 'beep_triplo',
+      drawers: {
+        ...current.drawers,
+        [drawer]: {
+          ...current.drawers[drawer],
+          led: 'fast_blink',
+          workflowState: 'ABERTA_SEM_DOSE',
+        },
+      },
+    });
+  }
+
+  async triggerLongOpenReminder(drawer: DrawerId): Promise<void> {
+    const current = this.statusSubject.getValue();
+    if (!current.drawers[drawer].open) return;
+    this.statusSubject.next({
+      ...current,
+      buzzer: true,
+      buzzerMode: 'beep_curto',
+    });
+  }
+
+  async simulateSensorNoise(drawer: DrawerId): Promise<void> {
+    // Simula pulso elétrico curto (< 200ms) filtrado pelo debounce (Seção 10.3 e 14.8)
+    this.eventSubject.next({
+      type: 'SENSOR_NOISE_IGNORED',
+      drawer,
+      durationMs: 85,
+      at: new Date().toISOString(),
+    });
+  }
+
   async openDrawer(drawer: DrawerId): Promise<void> {
+    const nowIso = new Date().toISOString();
     const current = this.statusSubject.getValue();
     const updatedDrawers = { ...current.drawers };
-    updatedDrawers[drawer] = {
-      ...updatedDrawers[drawer],
-      open: true,
-    };
-
     const isAlarmActive = this.activeAlarmDrawers.length > 0;
     const isCorrect = this.activeAlarmDrawers.includes(drawer);
 
-    if (isAlarmActive) {
-      if (isCorrect) {
-        // Gaveta correta: LED pisca e se todas as ativas foram abertas, buzzer para
-        updatedDrawers[drawer].led = 'blink';
-        this.statusSubject.next({
-          ...current,
-          buzzer: false, // para o alarme ao abrir a gaveta certa
-          drawers: updatedDrawers,
-        });
+    if (isAlarmActive && isCorrect) {
+      // Gaveta correta: muda de ALERTANDO para ABERTA_PARA_TOMADA, LED fixo ('on')
+      updatedDrawers[drawer] = {
+        ...updatedDrawers[drawer],
+        open: true,
+        led: 'on',
+        workflowState: 'ABERTA_PARA_TOMADA',
+        openedAt: nowIso,
+      };
 
-        this.eventSubject.next({
-          type: 'DRAWER_OPENED',
-          drawer,
-          correct: true,
-          scheduled: true,
-          at: new Date().toISOString(),
-        });
-      } else {
-        // Gaveta errada aberta durante alarme
-        this.statusSubject.next({
-          ...current,
-          drawers: updatedDrawers,
-        });
+      // O buzzer só silencia quando nenhuma gaveta permanecer em ALERTANDO
+      const anyStillAlerting = ([1, 2, 3, 4, 5, 6] as DrawerId[]).some(
+        (id) => updatedDrawers[id].workflowState === 'ALERTANDO'
+      );
 
-        this.eventSubject.next({
-          type: 'WRONG_DRAWER',
-          drawer,
-          expected: [...this.activeAlarmDrawers],
-          at: new Date().toISOString(),
-        });
-      }
-    } else {
-      // Gaveta aberta fora do horário programado! Dispara buzzer
       this.statusSubject.next({
         ...current,
-        buzzer: true,
+        buzzer: anyStillAlerting,
+        buzzerMode: anyStillAlerting ? 'on' : 'off',
+        drawers: updatedDrawers,
+      });
+
+      this.eventSubject.next({
+        type: 'DRAWER_OPENED',
+        drawer,
+        correct: true,
+        scheduled: true,
+        at: nowIso,
+      });
+    } else if (isAlarmActive && !isCorrect) {
+      // Gaveta errada aberta durante alarme
+      updatedDrawers[drawer] = {
+        ...updatedDrawers[drawer],
+        open: true,
+        workflowState: 'ABERTA_SEM_DOSE',
+        openedAt: nowIso,
+      };
+
+      this.statusSubject.next({
+        ...current,
+        drawers: updatedDrawers,
+      });
+
+      this.eventSubject.next({
+        type: 'WRONG_DRAWER',
+        drawer,
+        expected: [...this.activeAlarmDrawers],
+        at: nowIso,
+      });
+    } else {
+      // Abertura sem alarme ativo: entra em ABERTA_SEM_DOSE;
+      // o app classifica se é antecipada, repetição indevida ou abertura fora de horário
+      updatedDrawers[drawer] = {
+        ...updatedDrawers[drawer],
+        open: true,
+        workflowState: 'ABERTA_SEM_DOSE',
+        openedAt: nowIso,
+      };
+
+      this.statusSubject.next({
+        ...current,
         drawers: updatedDrawers,
       });
 
       this.eventSubject.next({
         type: 'OUT_OF_SCHEDULE_OPEN',
         drawer,
-        at: new Date().toISOString(),
+        at: nowIso,
       });
     }
   }
 
   async closeDrawer(drawer: DrawerId): Promise<void> {
+    const nowIso = new Date().toISOString();
     const current = this.statusSubject.getValue();
     const updatedDrawers = { ...current.drawers };
+    const prevDrawer = updatedDrawers[drawer];
+
+    const completedDose = prevDrawer.workflowState === 'ABERTA_PARA_TOMADA';
+    const openedAt = prevDrawer.openedAt;
+
     updatedDrawers[drawer] = {
-      ...updatedDrawers[drawer],
       open: false,
+      led: 'off',
+      workflowState: 'OCIOSA',
+      openedAt: undefined,
     };
 
-    const wasInAlarm = this.activeAlarmDrawers.includes(drawer);
-    if (wasInAlarm) {
-      // LED apaga e a gaveta é removida da lista pendente do alarme
-      updatedDrawers[drawer].led = 'off';
+    if (completedDose) {
       this.activeAlarmDrawers = this.activeAlarmDrawers.filter(
         (d) => d !== drawer
       );
     }
 
-    // Se não há mais gavetas em alarme, encerra o alarme
-    const hasActiveAlarm = this.activeAlarmDrawers.length > 0;
-    const buzzerActive = hasActiveAlarm ? current.buzzer : false;
+    const anyStillAlerting = ([1, 2, 3, 4, 5, 6] as DrawerId[]).some(
+      (id) => updatedDrawers[id].workflowState === 'ALERTANDO'
+    );
 
     this.statusSubject.next({
       ...current,
-      buzzer: buzzerActive,
+      buzzer: anyStillAlerting,
+      buzzerMode: anyStillAlerting ? 'on' : 'off',
       drawers: updatedDrawers,
     });
 
     this.eventSubject.next({
       type: 'DRAWER_CLOSED',
       drawer,
-      at: new Date().toISOString(),
+      completedDose,
+      openedAt,
+      at: nowIso,
     });
   }
 
@@ -232,19 +415,38 @@ export class MockDeviceGateway implements DeviceGateway {
     });
   }
 
-  async setBuzzer(on: boolean): Promise<void> {
+  async setBuzzer(on: boolean, mode?: BuzzerMode): Promise<void> {
     const current = this.statusSubject.getValue();
     this.statusSubject.next({
       ...current,
       buzzer: on,
+      buzzerMode: mode ?? (on ? 'on' : 'off'),
     });
   }
 
   toggleWifi(): void {
     const current = this.statusSubject.getValue();
+    const nextOnline = !current.online;
+    const nowIso = new Date().toISOString();
+
     this.statusSubject.next({
       ...current,
-      online: !current.online,
+      online: nextOnline,
+      lastHeartbeatAt: nextOnline ? nowIso : current.lastHeartbeatAt,
+      lastSyncAt: nextOnline ? nowIso : current.lastSyncAt,
     });
+
+    this.eventSubject.next({
+      type: nextOnline ? 'BOX_ONLINE' : 'BOX_OFFLINE',
+      at: nowIso,
+    });
+
+    if (nextOnline) {
+      // Seção 6.4: Ao reconectar, sincroniza estado completo de LEDs e buzzer
+      const leds = ([1, 2, 3, 4, 5, 6] as DrawerId[]).map(
+        (id) => current.drawers[id].led
+      );
+      this.syncState(leds, current.buzzerMode);
+    }
   }
 }

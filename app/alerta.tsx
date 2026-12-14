@@ -24,6 +24,7 @@ export default function AlertaScreen() {
   const router = useRouter();
   const activeAlarm = useDeviceStore((s) => s.activeAlarm);
   const stopAlarm = useDeviceStore((s) => s.stopAlarm);
+  const snoozeAlarm = useDeviceStore((s) => s.snoozeAlarm);
   const deviceStatus = useDeviceStore((s) => s.status);
   const lastEvent = useDeviceStore((s) => s.lastEvent);
   const openDrawer = useDeviceStore((s) => s.openDrawer);
@@ -101,21 +102,28 @@ export default function AlertaScreen() {
   }
 
   const activeDrawers = activeAlarm?.drawers || [];
-  const anyActiveOpen = activeDrawers.some((d) => deviceStatus.drawers[d]?.open);
+  const anyActiveOpen = activeDrawers.some(
+    (d) => deviceStatus.drawers[d]?.workflowState === 'ABERTA_PARA_TOMADA'
+  );
   const anyActiveBlinking = activeDrawers.some(
-    (d) => deviceStatus.drawers[d]?.led === 'blink'
+    (d) => deviceStatus.drawers[d]?.workflowState === 'ALERTANDO'
   );
 
-  // Determina o passo atual da máquina de estados física
-  let currentStep = 1; // 1: Alerta ativo
-  let stepMessage = 'Abra a gaveta indicada na caixa.';
+  // Determina o passo atual da máquina de estados física (Seção 6.1)
+  let currentStep = 1; // 1: ALERTANDO (LED piscando + buzzer)
+  let stepMessage = 'Abra a gaveta indicada (LED piscando na caixa).';
 
-  if (anyActiveOpen) {
-    currentStep = 2; // 2: Gaveta aberta
-    stepMessage = 'Gaveta correta aberta! Pegue o remédio e feche a gaveta.';
-  } else if (anyActiveBlinking) {
-    currentStep = 3; // 3: Gaveta fechada
-    stepMessage = 'Gaveta fechada. Confirme que tomou o remédio abaixo.';
+  if (anyActiveOpen && anyActiveBlinking) {
+    currentStep = 2;
+    stepMessage =
+      'Uma gaveta está aberta (LED fixo)! Feche-a e abra a próxima gaveta piscando.';
+  } else if (anyActiveOpen) {
+    currentStep = 2; // 2: ABERTA_PARA_TOMADA (LED fixo)
+    stepMessage =
+      'Gaveta correta aberta (LED aceso fixo)! Pegue o remédio e feche a gaveta para concluir.';
+  } else if (!anyActiveBlinking && activeDrawers.length === 0) {
+    currentStep = 4;
+    stepMessage = 'Doses registradas com sucesso!';
   }
 
   // Verifica se o último evento foi abertura de gaveta errada
@@ -248,65 +256,90 @@ export default function AlertaScreen() {
         )}
 
         {/* Informações da posologia para cada remédio deste horário */}
-        {activeMeds.map((med) => (
-          <View
-            key={med.id}
-            style={[
-              styles.medCard,
-              {
-                backgroundColor: colors.bgSurface,
-                borderColor: colors.borderSubtle,
-                borderWidth: colors.borderWidth,
-              },
-            ]}
-          >
-            <Text
-              style={[
-                styles.medName,
-                { color: colors.textPrimary, fontSize: scaleFont(26) },
-              ]}
-            >
-              {med.name}
-            </Text>
-            <Text
-              style={[
-                styles.strengthText,
-                { color: colors.textMuted, fontSize: scaleFont(22) },
-              ]}
-            >
-              {med.strength} · {med.dose.amount} {med.dose.unit}(s)
-            </Text>
+        {activeMeds.map((med) => {
+          const hw = deviceStatus.drawers[med.drawer];
+          const isDrawerOpen = hw?.open;
+          return (
             <View
+              key={med.id}
               style={[
-                styles.drawerHighlightBadge,
+                styles.medCard,
                 {
-                  backgroundColor: colors.accentGoldBg,
-                  borderColor: colors.accentGold,
+                  backgroundColor: colors.bgSurface,
+                  borderColor: colors.borderSubtle,
                   borderWidth: colors.borderWidth,
                 },
               ]}
             >
               <Text
                 style={[
-                  styles.drawerHighlightText,
-                  { color: colors.accentGold, fontSize: scaleFont(22) },
+                  styles.medName,
+                  { color: colors.textPrimary, fontSize: scaleFont(26) },
                 ]}
               >
-                👉 Abra a Gaveta {med.drawer}
+                {med.name}
               </Text>
-            </View>
-            {med.notes && (
               <Text
                 style={[
-                  styles.notesText,
-                  { color: colors.textMuted, fontSize: scaleFont(17) },
+                  styles.strengthText,
+                  { color: colors.textMuted, fontSize: scaleFont(22) },
                 ]}
               >
-                Nota: {med.notes}
+                {med.strength} · {med.dose.amount} {med.dose.unit}(s)
               </Text>
-            )}
-          </View>
-        ))}
+              <View
+                style={[
+                  styles.drawerHighlightBadge,
+                  {
+                    backgroundColor: isDrawerOpen
+                      ? colors.primaryBg
+                      : colors.accentGoldBg,
+                    borderColor: isDrawerOpen
+                      ? colors.primary
+                      : colors.accentGold,
+                    borderWidth: colors.borderWidth,
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.drawerHighlightText,
+                    {
+                      color: isDrawerOpen ? colors.primary : colors.accentGold,
+                      fontSize: scaleFont(21),
+                    },
+                  ]}
+                >
+                  {isDrawerOpen
+                    ? `✔ Gaveta ${med.drawer} aberta (LED fixo) — Feche para concluir`
+                    : `👉 Abra a Gaveta ${med.drawer} (LED piscando)`}
+                </Text>
+              </View>
+              {med.stock.estimated <= 0 && (
+                <Text
+                  style={{
+                    color: colors.urgent,
+                    fontSize: scaleFont(16),
+                    fontWeight: '700',
+                    marginTop: 4,
+                  }}
+                >
+                  ⚠ Estoque estimado zerado na gaveta. Caso tome de reserva externa, confirme abaixo.
+                </Text>
+              )}
+              {med.notes && (
+                <Text
+                  style={[
+                    styles.notesText,
+                    { color: colors.textMuted, fontSize: scaleFont(17) },
+                  ]}
+                >
+                  Nota: {med.notes}
+                </Text>
+              )}
+            </View>
+          );
+        })}
 
         {/* Mini-mapa 2x3 da caixa física com as gavetas acesas */}
         <BoxCabinetMap
@@ -438,11 +471,22 @@ export default function AlertaScreen() {
 
         {/* Ações principais */}
         <AccessibleButton
-          title="✔ Já tomei os remédios"
+          title="✔ Já tomei os remédios (Manual)"
           onPress={handleTakePress}
           variant="success"
           size="large"
-          accessibilityLabel="Confirmar que tomou a medicação"
+          accessibilityLabel="Confirmar manualmente que tomou a medicação"
+        />
+
+        <AccessibleButton
+          title="⏳ Adiar 10 minutos"
+          onPress={async () => {
+            await snoozeAlarm(10);
+            router.replace('/(tabs)/hoje');
+          }}
+          variant="outline"
+          size="large"
+          accessibilityLabel="Adiar o alarme por 10 minutos"
         />
 
         <AccessibleButton
