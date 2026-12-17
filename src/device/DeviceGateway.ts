@@ -76,4 +76,6 @@ export interface DeviceGateway {
   toggleWifi?(): void;
   setLed?(drawer: DrawerId, mode: LedMode): Promise<void>;
   setBuzzer?(on: boolean, mode?: BuzzerMode): Promise<void>;
+  disconnect?(): void;
+  ping?(): Promise<{ ok: boolean; latencyMs: number; message: string; rssi?: number }>;
 }

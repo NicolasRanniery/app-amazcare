@@ -7,6 +7,7 @@ import {
   LedMode,
   BuzzerMode,
   getDeviceGateway,
+  switchDeviceGateway,
 } from '../device';
 import { useMedicationStore } from './useMedicationStore';
 import { useSettingsStore } from './useSettingsStore';
@@ -65,6 +66,13 @@ interface DeviceState {
   snoozeAlarm: (minutes?: number) => Promise<void>;
   stopAlarm: () => Promise<void>;
   syncScheduleWithBox: () => Promise<void>;
+  switchConnection: (mode: 'mock' | 'http', host?: string) => void;
+  pingDevice: () => Promise<{
+    ok: boolean;
+    latencyMs: number;
+    message: string;
+    rssi?: number;
+  }>;
   toggleWifi: () => void;
 
   dismissDuplicateWarning: () => void;
@@ -73,7 +81,8 @@ interface DeviceState {
   setLongOpenDrawers: (drawers: DrawerId[]) => void;
 }
 
-const gateway: DeviceGateway = getDeviceGateway();
+let gateway: DeviceGateway = getDeviceGateway();
+let activeGatewayCleanup: (() => void) | null = null;
 
 export const useDeviceStore = create<DeviceState>((set, get) => ({
   status: gateway.status$.getValue(),
@@ -87,6 +96,16 @@ export const useDeviceStore = create<DeviceState>((set, get) => ({
   longOpenDrawers: [],
 
   initializeGateway: () => {
+    if (activeGatewayCleanup) {
+      activeGatewayCleanup();
+      activeGatewayCleanup = null;
+    }
+
+    const settingsState = useSettingsStore.getState();
+    if (settingsState.deviceMode === 'http') {
+      gateway = switchDeviceGateway('http', settingsState.esp32Host);
+    }
+
     let lastHandledEvent: DeviceEvent | null = gateway.events$.getValue();
 
     const unsubStatus = gateway.status$.subscribe((status) => {
@@ -328,10 +347,12 @@ export const useDeviceStore = create<DeviceState>((set, get) => ({
       }
     });
 
-    return () => {
+    const cleanup = () => {
       unsubStatus();
       unsubEvents();
     };
+    activeGatewayCleanup = cleanup;
+    return cleanup;
   },
 
   openDrawer: async (drawer) => {
@@ -397,6 +418,35 @@ export const useDeviceStore = create<DeviceState>((set, get) => ({
   syncScheduleWithBox: async () => {
     const meds = useMedicationStore.getState().medications;
     await gateway.syncSchedule(meds);
+  },
+
+  switchConnection: (mode, host) => {
+    const finalHost = host || useSettingsStore.getState().esp32Host;
+    useSettingsStore.getState().setDeviceConnection({ mode, host: finalHost });
+    if (activeGatewayCleanup) {
+      activeGatewayCleanup();
+      activeGatewayCleanup = null;
+    }
+    gateway = switchDeviceGateway(mode, finalHost);
+    set({
+      status: gateway.status$.getValue(),
+      lastEvent: gateway.events$.getValue(),
+      activeAlarm: null,
+    });
+    // Reassina no novo gateway com as mesmas regras de eventos
+    get().initializeGateway();
+    get().syncScheduleWithBox();
+  },
+
+  pingDevice: async () => {
+    if (gateway.ping) {
+      return gateway.ping();
+    }
+    return {
+      ok: gateway.status$.getValue().online,
+      latencyMs: 1,
+      message: 'Simulador (Mock) ativo localmente.',
+    };
   },
 
   toggleWifi: () => {

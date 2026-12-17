@@ -7,12 +7,17 @@ import {
   TouchableOpacity,
   Switch,
   TextInput,
+  Platform,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { HeaderWithSettings } from '../src/components/HeaderWithSettings';
 import { AccessibleButton } from '../src/components/AccessibleButton';
 import { NumberStepper } from '../src/components/NumberStepper';
-import { useSettingsStore, TextScalePreference } from '../src/store/useSettingsStore';
+import {
+  useSettingsStore,
+  TextScalePreference,
+  DeviceConnectionMode,
+} from '../src/store/useSettingsStore';
 import { useDeviceStore } from '../src/store/useDeviceStore';
 import { useAppTheme } from '../src/theme/useAppTheme';
 import { DrawerId } from '../src/domain/types';
@@ -47,13 +52,29 @@ export default function AjustesScreen() {
   );
   const setCaregiverConfig = useSettingsStore((s) => s.setCaregiverConfig);
 
+  const deviceMode = useSettingsStore((s) => s.deviceMode);
+  const esp32Host = useSettingsStore((s) => s.esp32Host);
+
   const deviceStatus = useDeviceStore((s) => s.status);
   const toggleWifi = useDeviceStore((s) => s.toggleWifi);
   const testDrawer = useDeviceStore((s) => s.testDrawer);
+  const switchConnection = useDeviceStore((s) => s.switchConnection);
+  const pingDevice = useDeviceStore((s) => s.pingDevice);
+
+  const [hostInput, setHostInput] = React.useState(esp32Host);
+  const [pingResult, setPingResult] = React.useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
+  const [pingLoading, setPingLoading] = React.useState(false);
   const [testedMsg, setTestedMsg] = React.useState('');
 
   const { colors, scaleFont, isHighContrast } = useAppTheme();
-  const deviceMode = process.env.EXPO_PUBLIC_DEVICE_MODE || 'mock';
+
+  const isHttpsWeb =
+    Platform.OS === 'web' &&
+    typeof window !== 'undefined' &&
+    window.location?.protocol === 'https:';
 
   return (
     <View style={[styles.container, { backgroundColor: colors.bgCanvas }]}>
@@ -162,15 +183,153 @@ export default function AjustesScreen() {
             </Text>
           </View>
 
-          <AccessibleButton
-            title={
-              deviceStatus.online
-                ? 'Simular queda da conexão Wi-Fi'
-                : 'Restaurar conexão Wi-Fi'
-            }
-            onPress={toggleWifi}
-            variant="outline"
-          />
+          <Text
+            style={[
+              styles.statusLabel,
+              { color: colors.textPrimary, fontSize: scaleFont(16), marginTop: 10, marginBottom: 6 },
+            ]}
+          >
+            Selecionar origem dos dados:
+          </Text>
+          <View style={{ flexDirection: 'row', gap: 8, marginBottom: 10 }}>
+            {(
+              [
+                { id: 'mock', label: 'Simulador (Mock)' },
+                { id: 'http', label: 'ESP32 Real (Wi-Fi)' },
+              ] as Array<{ id: DeviceConnectionMode; label: string }>
+            ).map((opt) => {
+              const selected = deviceMode === opt.id;
+              return (
+                <TouchableOpacity
+                  key={opt.id}
+                  onPress={() => {
+                    setPingResult(null);
+                    switchConnection(opt.id, hostInput);
+                  }}
+                  style={[
+                    styles.scaleChip,
+                    {
+                      backgroundColor: selected
+                        ? colors.primary
+                        : colors.bgSurface,
+                      borderColor: selected
+                        ? colors.primary
+                        : colors.borderSubtle,
+                      borderWidth: selected
+                        ? colors.borderWidthStrong
+                        : colors.borderWidth,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={{
+                      color: selected ? '#FFFFFF' : colors.textPrimary,
+                      fontWeight: '700',
+                      fontSize: scaleFont(15),
+                    }}
+                  >
+                    {opt.label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+
+          {deviceMode === 'http' && (
+            <View style={{ marginBottom: 10, gap: 8 }}>
+              <Text
+                style={{
+                  color: colors.textMuted,
+                  fontSize: scaleFont(15),
+                  fontWeight: '600',
+                }}
+              >
+                Endereço IP ou mDNS do ESP32 (ex: http://192.168.1.50):
+              </Text>
+              <TextInput
+                value={hostInput}
+                onChangeText={setHostInput}
+                placeholder="http://192.168.x.x ou http://amazcare.local"
+                placeholderTextColor={colors.textMuted}
+                autoCapitalize="none"
+                autoCorrect={false}
+                style={{
+                  borderWidth: colors.borderWidth,
+                  borderColor: colors.borderSubtle,
+                  borderRadius: 10,
+                  paddingHorizontal: 12,
+                  paddingVertical: 10,
+                  color: colors.textPrimary,
+                  backgroundColor: colors.bgCanvas,
+                  fontSize: scaleFont(17),
+                }}
+              />
+
+              {isHttpsWeb && (
+                <View
+                  style={{
+                    backgroundColor: colors.accentGoldBg,
+                    borderColor: colors.accentGold,
+                    borderWidth: colors.borderWidth,
+                    borderRadius: 10,
+                    padding: 10,
+                  }}
+                >
+                  <Text
+                    style={{
+                      color: colors.accentGold,
+                      fontSize: scaleFont(14),
+                      fontWeight: '700',
+                    }}
+                  >
+                    ⚠ Aviso Web HTTPS: Navegadores bloqueiam chamadas locais HTTP (192.168.x.x) a partir de sites HTTPS como a Vercel. Para testar o ESP32 na rede local, abra o app via Expo Go no celular (npm start) ou localmente em http://localhost:8081 (npm run web).
+                  </Text>
+                </View>
+              )}
+
+              <AccessibleButton
+                title={pingLoading ? 'Testando conexão...' : '🔌 Conectar e Testar (Ping)'}
+                loading={pingLoading}
+                onPress={async () => {
+                  setPingLoading(true);
+                  switchConnection('http', hostInput);
+                  const res = await pingDevice();
+                  setPingResult({
+                    ok: res.ok,
+                    message: res.rssi
+                      ? `${res.message} · Sinal Wi-Fi: ${res.rssi} dBm`
+                      : res.message,
+                  });
+                  setPingLoading(false);
+                }}
+                variant="secondary"
+              />
+
+              {pingResult && (
+                <Text
+                  style={{
+                    color: pingResult.ok ? colors.primary : colors.urgent,
+                    fontWeight: '700',
+                    fontSize: scaleFont(15),
+                  }}
+                >
+                  {pingResult.ok ? '✔' : '✖'} {pingResult.message}
+                </Text>
+              )}
+            </View>
+          )}
+
+          {deviceMode === 'mock' && (
+            <AccessibleButton
+              title={
+                deviceStatus.online
+                  ? 'Simular queda da conexão Wi-Fi'
+                  : 'Restaurar conexão Wi-Fi'
+              }
+              onPress={toggleWifi}
+              variant="outline"
+            />
+          )}
         </View>
 
         {/* Tamanho da Fonte */}

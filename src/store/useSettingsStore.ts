@@ -4,6 +4,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { CaregiverNotification } from '../domain/types';
 
 export type TextScalePreference = 'normal' | 'large' | 'extra';
+export type DeviceConnectionMode = 'mock' | 'http';
 
 interface SettingsState {
   textScale: TextScalePreference;
@@ -13,6 +14,8 @@ interface SettingsState {
   reminderIntervalMinutes: number;
   defaultAdvanceMinutes: number;
   simulatedClockOffsetMs: number;
+  deviceMode: DeviceConnectionMode;
+  esp32Host: string;
 
   // Notificações opcionais para cuidador (Seção 11)
   caregiverEnabled: boolean;
@@ -26,6 +29,10 @@ interface SettingsState {
   setToleranceMinutes: (minutes: number) => void;
   setReminderIntervalMinutes: (minutes: number) => void;
   setDefaultAdvanceMinutes: (minutes: number) => void;
+  setDeviceConnection: (config: {
+    mode?: DeviceConnectionMode;
+    host?: string;
+  }) => void;
   setCaregiverConfig: (config: {
     enabled?: boolean;
     name?: string;
@@ -53,6 +60,9 @@ export const useSettingsStore = create<SettingsState>()(
       reminderIntervalMinutes: 10,
       defaultAdvanceMinutes: 15,
       simulatedClockOffsetMs: 0,
+      deviceMode:
+        process.env.EXPO_PUBLIC_DEVICE_MODE === 'http' ? 'http' : 'mock',
+      esp32Host: process.env.EXPO_PUBLIC_ESP32_HOST || 'http://amazcare.local',
 
       caregiverEnabled: false,
       caregiverName: '',
@@ -68,6 +78,11 @@ export const useSettingsStore = create<SettingsState>()(
         set({ reminderIntervalMinutes: Math.max(1, minutes) }),
       setDefaultAdvanceMinutes: (minutes) =>
         set({ defaultAdvanceMinutes: Math.max(0, minutes) }),
+      setDeviceConnection: (config) =>
+        set((state) => ({
+          deviceMode: config.mode ?? state.deviceMode,
+          esp32Host: config.host ?? state.esp32Host,
+        })),
       setCaregiverConfig: (config) =>
         set((state) => ({
           caregiverEnabled: config.enabled ?? state.caregiverEnabled,
@@ -110,6 +125,8 @@ export const useSettingsStore = create<SettingsState>()(
         toleranceMinutes: state.toleranceMinutes,
         reminderIntervalMinutes: state.reminderIntervalMinutes,
         defaultAdvanceMinutes: state.defaultAdvanceMinutes,
+        deviceMode: state.deviceMode,
+        esp32Host: state.esp32Host,
         caregiverEnabled: state.caregiverEnabled,
         caregiverName: state.caregiverName,
         caregiverContact: state.caregiverContact,
