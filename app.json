@@ -7,7 +7,6 @@
     "icon": "./assets/icon.png",
     "scheme": "amazcare",
     "userInterfaceStyle": "light",
-    "newArchEnabled": true,
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.ufpa.amazcare"
@@ -20,6 +19,11 @@
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
       "package": "com.ufpa.amazcare",
+      "permissions": [
+        "INTERNET",
+        "ACCESS_NETWORK_STATE",
+        "ACCESS_WIFI_STATE"
+      ],
       "predictiveBackGestureEnabled": false
     },
     "web": {
@@ -29,6 +33,7 @@
     },
     "plugins": [
       "expo-router",
+      "./plugins/withCleartextTraffic",
       [
         "expo-font",
         {
@@ -37,7 +42,19 @@
             "@expo-google-fonts/atkinson-hyperlegible/AtkinsonHyperlegible_700Bold.ttf"
           ]
         }
-      ]
-    ]
+      ],
+      "expo-sharing",
+      "expo-status-bar"
+    ],
+    "extra": {
+      "router": {
+        "asyncRoutes": {
+          "web": true
+        }
+      },
+      "eas": {
+        "projectId": "c0edf865-8595-4e70-9c9c-5425d7c0bd30"
+      }
+    }
   }
 }
